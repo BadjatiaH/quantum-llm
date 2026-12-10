@@ -1,0 +1,32 @@
+# Frozen SmolLM2-135M with per-token quantum adapters in its last block(s).
+# Swap backbone for Qwen/Qwen2.5-0.5B, gpt2, EleutherAI/pythia-160m, etc.
+model: quantum_adapter_lm      # quantum_adapter_lm | mlp_adapter_lm | compress_only_adapter_lm
+backbone: HuggingFaceTB/SmolLM2-135M
+
+dataset:
+  name: Salesforce/wikitext
+  subset: wikitext-2-raw-v1
+# text_file: data/my_corpus.txt   # use a local corpus instead (domain adaptation)
+
+block_size: 128
+max_train_blocks: 512          # keep small: each token runs a circuit
+max_eval_blocks: 32
+
+adapter_layers: 1              # adapt the last N transformer blocks
+gate_init: 0.0                 # zero-gated: starts identical to the base model
+
+circuit: qufex_circuit
+n_qubits: 8
+n_layers: 2
+device: default.qubit
+shots: null
+
+batch_size: 4
+max_steps: 300
+lr: 0.0005
+quantum_lr: 0.01
+log_every: 10
+seed: 0
+prompt: "The history of quantum computing"
+max_new_tokens: 40
+output_dir: runs/lm

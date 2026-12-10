@@ -1,0 +1,8 @@
+torch>=2.2
+pennylane>=0.38
+transformers>=4.44
+datasets>=2.20
+pyyaml
+numpy
+pytest
+# optional: pennylane-lightning (faster sim), pennylane-ionq (IonQ devices)

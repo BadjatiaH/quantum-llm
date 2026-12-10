@@ -1,0 +1,23 @@
+# Offline smoke test: tiny random backbone + synthetic data, runs in seconds on CPU.
+#   python train_classifier.py --config configs/smoke_test.yaml
+model: quantum_head
+random_backbone:
+  model_type: bert
+  hidden_size: 64
+  num_hidden_layers: 2
+  num_attention_heads: 2
+  intermediate_size: 128
+  vocab_size: 100
+synthetic:
+  n_train: 128
+  n_eval: 128
+  seq_len: 16
+  vocab_size: 100
+circuit: qufex_circuit
+n_qubits: 4
+n_layers: 2
+epochs: 5
+batch_size: 16
+lr: 0.003
+quantum_lr: 0.03
+use_cache: false

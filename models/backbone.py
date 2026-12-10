@@ -1,0 +1,84 @@
+"""Loading open-source Hugging Face backbones, pooling, and freezing."""
+import torch
+from torch import nn
+from transformers import AutoConfig, AutoModel, AutoModelForCausalLM, AutoTokenizer
+
+
+def _from_random_config(spec, causal):
+    """Build a small randomly initialised model offline (used by tests).
+
+    spec example: {"model_type": "gpt2", "n_embd": 64, "n_layer": 2, "n_head": 2, "vocab_size": 128}
+    """
+    spec = dict(spec)
+    cfg = AutoConfig.for_model(spec.pop("model_type"), **spec)
+    cls = AutoModelForCausalLM if causal else AutoModel
+    return cls.from_config(cfg)
+
+
+def load_backbone(config, causal=False):
+    """Return a Hugging Face model. Uses ``backbone`` (hub id or local path),
+    or ``random_backbone`` (a config dict) for offline tests."""
+    if config.get("random_backbone"):
+        return _from_random_config(config["random_backbone"], causal)
+    cls = AutoModelForCausalLM if causal else AutoModel
+    kwargs = {}
+    if config.get("torch_dtype"):
+        kwargs["torch_dtype"] = getattr(torch, config["torch_dtype"])
+    return cls.from_pretrained(config["backbone"], **kwargs)
+
+
+def load_tokenizer(config):
+    tok = AutoTokenizer.from_pretrained(config.get("tokenizer", config["backbone"]))
+    if tok.pad_token is None:
+        tok.pad_token = tok.eos_token
+    return tok
+
+
+def hidden_size(model):
+    cfg = model.config
+    for key in ("hidden_size", "n_embd", "d_model", "dim"):
+        if hasattr(cfg, key):
+            return getattr(cfg, key)
+    raise ValueError("Could not infer hidden size from backbone config")
+
+
+def freeze(model, unfreeze_last_n=0):
+    for p in model.parameters():
+        p.requires_grad = False
+    if unfreeze_last_n:
+        for block in transformer_blocks(model)[-unfreeze_last_n:]:
+            for p in block.parameters():
+                p.requires_grad = True
+
+
+def transformer_blocks(model):
+    """Find the list of transformer blocks across common architectures."""
+    candidates = [
+        "model.layers",            # Llama, Qwen, Mistral, SmolLM, Gemma
+        "layers",                  # bare decoder models
+        "transformer.h", "h",      # GPT-2
+        "gpt_neox.layers",         # Pythia
+        "encoder.layer",           # BERT / MiniLM (AutoModel)
+        "model.decoder.layers",    # OPT
+    ]
+    for path in candidates:
+        obj = model
+        try:
+            for part in path.split("."):
+                obj = getattr(obj, part)
+        except AttributeError:
+            continue
+        if isinstance(obj, nn.ModuleList):
+            return list(obj)
+    raise ValueError("Could not locate transformer blocks for this architecture")
+
+
+def pool(hidden, attention_mask, mode="mean"):
+    """hidden: [B, T, D], attention_mask: [B, T] -> [B, D]."""
+    if mode == "cls":
+        return hidden[:, 0]
+    if mode == "last":  # for decoder-only models with right padding
+        idx = attention_mask.sum(dim=1).clamp(min=1) - 1
+        return hidden[torch.arange(hidden.size(0), device=hidden.device), idx]
+    mask = attention_mask.unsqueeze(-1).to(hidden.dtype)
+    return (hidden * mask).sum(1) / mask.sum(1).clamp(min=1e-6)

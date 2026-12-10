@@ -1,0 +1,35 @@
+# Frozen sentence-transformer + quantum classification head on SST-2.
+# Closest to IonQ's setup (sentence transformer backbone, PQC head).
+model: quantum_head            # linear_head | mlp_head | linear_mixer_head | compress_only_head | quantum_head
+backbone: sentence-transformers/all-MiniLM-L6-v2
+pooling: mean
+max_length: 64
+
+dataset:
+  name: stanfordnlp/sst2
+  text_field: sentence
+  label_field: label
+  train_split: train
+  eval_split: validation
+
+n_train: 128                   # class-balanced subsample; null = full set
+n_eval: null
+
+# Quantum circuit
+circuit: qufex_circuit         # qufex_circuit | qbnet_circuit | strongly_entangling | reupload_circuit
+n_qubits: 8
+n_layers: 2
+device: default.qubit          # lightning.qubit | ionq.simulator | ionq.qpu
+shots: null                    # set e.g. 1000 to simulate finite shots
+quantum_init_scale: 0.01
+
+# Training
+epochs: 30
+batch_size: 16
+lr: 0.001
+quantum_lr: 0.01
+weight_decay: 0.01
+dropout: 0.1
+seed: 0
+cache_embeddings: true
+output_dir: runs/sst2

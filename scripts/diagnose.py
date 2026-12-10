@@ -1,8 +1,15 @@
 """Diagnostics for explaining *why* a quantum head does or doesn't help.
 
-1. Trained-model analysis (needs a run saved by train_classifier.py / the sweep):
+1. Trained-model analysis (needs a run saved by train_classifier.py, train_lm.py
+   or the sweep; LM adapter runs are detected automatically):
 
     python scripts/diagnose.py run runs/poc_sst2/quantum_head_n64_s0.json
+    python scripts/diagnose.py run runs/poc_lm/quantum_adapter_lm_n32_s0.json
+
+   For LM adapters the same measures are computed on the angles each token
+   sends through the circuit, and the Fourier surrogate is swapped into the LM:
+   ``gain_retained`` = (base loss − surrogate loss) / (base loss − quantum loss),
+   i.e. the share of the adapter's improvement a classical surrogate keeps.
 
    Reports, on the eval set:
    - angle saturation      fraction of encoded angles near ±π (tanh saturated;
@@ -39,6 +46,7 @@
 import argparse
 import csv
 import json
+import math
 import os
 import sys
 
@@ -184,6 +192,129 @@ def fourier_surrogate(model, config, eval_feats, train_feats, eval_labels, devic
     return out
 
 
+class SurrogateMixer(torch.nn.Module):
+    """A fitted Fourier surrogate with the mixer interface: angles -> phi(angles) @ coef."""
+
+    def __init__(self, basis, coef):
+        super().__init__()
+        self.basis, self.coef = basis, coef
+
+    def forward(self, angles):
+        y = self.basis.tensor_features(angles.detach().cpu().float()).double() @ self.coef
+        return y.to(angles.device, angles.dtype)
+
+
+def fit_surrogate(basis, circuit, a_fit):
+    A = basis.tensor_features(a_fit.cpu().float()).double()   # min-norm least squares
+    return torch.linalg.lstsq(A, circuit(a_fit), driver="gelsy" if len(A) > A.shape[1] else "gelsd").solution
+
+
+def circuit_stats(mixer, config, angles):
+    """Entanglement and interaction measures of a trained mixer on given angles."""
+    from circuits import max_frequency
+    n = config.get("n_qubits", 8)
+    outs = mixer(angles).float().cpu()
+    weights = {k: w.detach().cpu() for k, w in mixer.weights.items()}
+    state_qnode, shapes = get_circuit(config, measure="state")
+    q_trained = meyer_wallach(state_qnode(angles, **weights), n)
+    rand_w = {k: torch.rand(sh) * 2 * torch.pi for k, sh in shapes.items()}
+    q_random = meyer_wallach(state_qnode(angles, **rand_w), n)
+    r2_sep = separable_r2(angles, outs, max_frequency(config))
+    return outs, {
+        "entangle": config.get("entangle", True),
+        "angle_saturation_frac": float((angles.abs() > 0.9 * np.pi).float().mean()),
+        "angle_std_per_qubit": [round(float(x), 3) for x in angles.std(0)],
+        "output_std_per_qubit": [round(float(x), 3) for x in outs.std(0)],
+        "output_effective_rank": round(effective_rank(outs), 3),
+        "meyer_wallach_trained": {"mean": float(q_trained.mean()), "std": float(q_trained.std())},
+        "meyer_wallach_random_weights": {"mean": float(q_random.mean()), "std": float(q_random.std())},
+        "separable_r2_per_qubit": [round(float(x), 4) for x in r2_sep],
+        "interaction_share": round(float(1 - np.mean(r2_sep)), 4),
+    }
+
+
+@torch.no_grad()
+def analyze_lm_run(json_path, max_tokens=2048, max_fit_tokens=8192, seed=0):
+    """Per-token version for LM adapters: circuit statistics on the adapter's
+    angles over eval tokens, and the Fourier surrogate swapped *into the LM*:
+    how much of the adapter's loss reduction does a classical surrogate keep?"""
+    from torch.utils.data import DataLoader, TensorDataset
+
+    from data import load_lm_blocks
+    from models import get_model
+    from models.quantum_layers import FourierMixer
+    from train_lm import mean_loss
+    from utils import pick_device, set_seed
+
+    result = json.load(open(json_path))
+    config = result["config"]
+    device = pick_device(config)
+    tokenizer = None
+    if not config.get("synthetic"):
+        from models.backbone import load_tokenizer
+        tokenizer = load_tokenizer(config)
+    blocks = load_lm_blocks(config, tokenizer)
+    set_seed(config.get("seed", 0))
+    model = get_model(config).to(device)
+    model.adapters.load_state_dict(torch.load(os.path.splitext(json_path)[0] + ".pt"))
+    model.eval()
+    config = {**config, **model.config}
+    if not all(hasattr(a, "mixer") and hasattr(a.mixer, "qnode") for a in model.adapters):
+        raise SystemExit("diagnose run: this model has no quantum mixer")
+
+    ebs = config.get("eval_batch_size", 8)
+    eval_loader = DataLoader(TensorDataset(blocks["eval"]), batch_size=ebs)
+
+    def capture(adapter, x_blocks, limit):
+        """Angles the adapter's circuit sees on these blocks (first `limit` tokens)."""
+        got = []
+        h = adapter.compress.register_forward_hook(lambda m, i, o: got.append(o.detach().float().cpu()))
+        for (x,) in DataLoader(TensorDataset(x_blocks), batch_size=ebs):
+            model(x.to(device))
+            if sum(len(t) for t in got) >= limit:
+                break
+        h.remove()
+        return torch.cat(got)[:limit]
+
+    loss_q = mean_loss(model, eval_loader, device)
+    loss_base = result["base"]["eval_loss"]
+    reports = []
+    for idx, adapter in zip(model.adapted_indices, model.adapters):
+        a_eval = capture(adapter, blocks["eval"], max_tokens)
+        _, stats = circuit_stats(adapter.mixer, config, a_eval[:512])
+        rep = {"layer": idx, **stats}
+        try:
+            basis = FourierMixer({**config, "fourier_mode": "tensor"})
+        except ValueError as e:
+            rep["fourier_surrogate"] = {"skipped": str(e)}
+            reports.append(rep)
+            continue
+        quantum_mixer = adapter.mixer
+        circuit = lambda a: quantum_mixer(a.to(device)).double().cpu()  # noqa: E731
+        n, n_feat = config.get("n_qubits", 8), basis.lin.in_features
+        g = torch.Generator().manual_seed(seed)
+        fits = {"oracle": (torch.rand(int(1.25 * n_feat), n, generator=g) * 2 - 1) * torch.pi,
+                "data": capture(adapter, blocks["train"], max_fit_tokens)}
+        y_eval = circuit(a_eval)
+        sur = {"n_features": n_feat}
+        for name, a_fit in fits.items():
+            coef = fit_surrogate(basis, circuit, a_fit)
+            y_hat = basis.tensor_features(a_eval).double() @ coef
+            r2 = 1 - ((y_hat - y_eval) ** 2).sum(0) / ((y_eval - y_eval.mean(0)) ** 2).sum(0).clamp(min=1e-12)
+            adapter.mixer = SurrogateMixer(basis, coef)
+            loss_s = mean_loss(model, eval_loader, device)
+            adapter.mixer = quantum_mixer
+            gain_q = loss_base - loss_q
+            sur[name] = {"fit_tokens": len(a_fit), "r2_mean": round(float(r2.mean()), 4),
+                         "eval_loss": round(loss_s, 5),
+                         "gain_retained": round((loss_base - loss_s) / gain_q, 4) if abs(gain_q) > 1e-9 else None}
+        rep["fourier_surrogate"] = sur
+        reports.append(rep)
+    return {"run": json_path, "task": "lm", "eval_loss": round(loss_q, 5), "base_eval_loss": round(loss_base, 5),
+            "eval_ppl": round(math.exp(loss_q), 3), "base_eval_ppl": round(math.exp(loss_base), 3),
+            "adapters": reports}
+
+
 # ---------------------------------------------------------------------------
 # 2. Trainability scan
 # ---------------------------------------------------------------------------
@@ -256,7 +387,8 @@ def main():
     if args.cmd == "scan":
         scan(args)
         return
-    reports = [analyze_run(j) for j in args.json]
+    reports = [analyze_lm_run(j) if json.load(open(j)).get("task") == "lm" else analyze_run(j)
+               for j in args.json]
     for rep in reports:
         print(json.dumps(rep, indent=2))
     if args.out:

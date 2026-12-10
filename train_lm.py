@@ -1,10 +1,17 @@
 """Train per-token quantum (or classical) adapters inside a frozen causal LM.
 
-    python train_lm.py --config configs/smollm_quantum_adapter.yaml
-    python train_lm.py --config configs/smollm_quantum_adapter.yaml --set mixer=mlp
+    python train_lm.py --config configs/poc_lm.yaml --set model=quantum_adapter_lm n_train=32
+    python train_lm.py --config configs/smollm_quantum_adapter.yaml --set model=mlp_adapter_lm
 
-Reports eval perplexity before training (which equals the base model's, since
-adapters are zero-gated) and after, plus a sample generation.
+Same protocol as train_classifier.py, so the two are comparable:
+  - ``steps`` optimizer steps for every training-set size (``n_train`` blocks)
+  - ``n_val`` validation blocks for checkpoint selection; the eval blocks are
+    used for nothing but the reported number (``selected.eval_loss``)
+  - ``mixer_lr`` for every mixer, and the same explicit penalties (``mixer_l2``,
+    ``fourier_spectral``)
+
+Metric: mean token cross-entropy (nats/token); perplexity = exp(loss).
+Adapters are zero-gated, so the step-0 loss is the base model's (``base``).
 """
 import json
 import math
@@ -20,14 +27,19 @@ from utils import cli, mixer_lr, param_groups, pick_device, save_json, set_seed
 
 
 @torch.no_grad()
-def perplexity(model, loader, device):
+def mean_loss(model, loader, device):
+    """Mean token cross-entropy over a loader of equal-length blocks."""
     model.eval()
     total, n = 0.0, 0
     for (x,) in loader:
         x = x.to(device)
         total += model(x, labels=x).loss.item() * len(x)
         n += len(x)
-    return math.exp(total / n)
+    return total / n
+
+
+def perplexity(model, loader, device):
+    return math.exp(mean_loss(model, loader, device))
 
 
 def run(config):
@@ -39,38 +51,66 @@ def run(config):
         tokenizer = load_tokenizer(config)
 
     blocks = load_lm_blocks(config, tokenizer)
-    bs = config.get("batch_size", 4)
+    bs, ebs = config.get("batch_size", 4), config.get("eval_batch_size", 8)
     train_loader = DataLoader(TensorDataset(blocks["train"]), batch_size=bs, shuffle=True)
-    eval_loader = DataLoader(TensorDataset(blocks["eval"]), batch_size=bs)
+    # train loss is measured on (a fixed subset of) the training blocks, for the generalisation gap
+    n_tr = min(len(blocks["train"]), config.get("max_train_eval_blocks", 64))
+    loaders = {"train": DataLoader(TensorDataset(blocks["train"][:n_tr]), batch_size=ebs),
+               "eval": DataLoader(TensorDataset(blocks["eval"]), batch_size=ebs)}
+    if "val" in blocks:
+        loaders["val"] = DataLoader(TensorDataset(blocks["val"]), batch_size=ebs)
 
     model = get_model(config).to(device)
+    config = {**config, **getattr(model, "config", {})}
     params = count_parameters(model)
-    print(f"[{config['model']}] adapted layers {model.adapted_indices}  params {params}")
+    verbose = config.get("verbose", True)
+    if verbose:
+        print(f"[{config['model']}] adapted layers {model.adapted_indices}  params {params}  "
+              f"train blocks {len(blocks['train'])}")
 
-    ppl_before = perplexity(model, eval_loader, device)
-    print(f"eval perplexity before: {ppl_before:.3f}")
+    base = {f"{k}_loss": mean_loss(model, l, device) for k, l in loaders.items() if k != "train"}
+    if verbose:
+        print("base model: " + "  ".join(f"{k} {v:.4f} (ppl {math.exp(v):.2f})" for k, v in base.items()))
 
     opt = torch.optim.AdamW(param_groups(model, config.get("lr", 1e-3), mixer_lr(config),
                                          config.get("weight_decay", 0.0)))
-    max_steps, step, t0 = config.get("max_steps", 200), 0, time.time()
-    log_every = config.get("log_every", 10)
-    while step < max_steps:
+    total = config.get("steps") or config.get("max_steps", 200)
+    eval_every = config.get("eval_every") or max(1, total // 10)
+    history, best, selected, selected_state = [], {"loss": float("inf")}, None, None
+    step, t0 = 0, time.time()
+    while step < total:
         model.train()
         for (x,) in train_loader:
             x = x.to(device)
             loss = model(x, labels=x).loss
+            reg = model.penalty()
+            if reg is not None:
+                loss = loss + reg
             opt.zero_grad()
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), config.get("grad_clip", 1.0))
             opt.step()
             step += 1
-            if step % log_every == 0:
-                print(f"step {step:5d}  loss {loss.item():.4f}  {time.time() - t0:.1f}s")
-            if step >= max_steps:
+            if step % eval_every and step != total:
+                continue
+            m = {"step": step, **{f"{k}_loss": mean_loss(model, l, device) for k, l in loaders.items()}}
+            history.append(m)
+            if m["eval_loss"] < best["loss"]:
+                best = {"loss": m["eval_loss"], "step": step}
+            if "val_loss" in m and (selected is None or m["val_loss"] <= selected["val_loss"]):
+                selected = {"step": step, "val_loss": m["val_loss"], "eval_loss": m["eval_loss"],
+                            "train_loss": m["train_loss"]}
+                selected_state = model.adapter_state()
+            if verbose:
+                v = f"  val {m['val_loss']:.4f}" if "val_loss" in m else ""
+                print(f"step {step:5d}  train {m['train_loss']:.4f}{v}  eval {m['eval_loss']:.4f} "
+                      f"(ppl {math.exp(m['eval_loss']):.2f})  {time.time() - t0:.0f}s")
+            model.train()
+            if step >= total:
                 break
 
-    ppl_after = perplexity(model, eval_loader, device)
-    print(f"eval perplexity after:  {ppl_after:.3f}")
+    if selected_state is not None:  # report and save the best-validation checkpoint
+        model.adapters.load_state_dict(selected_state)
 
     sample = None
     if tokenizer is not None and config.get("prompt"):
@@ -78,17 +118,24 @@ def run(config):
         out = model.generate(**enc, max_new_tokens=config.get("max_new_tokens", 40),
                              do_sample=False, pad_token_id=tokenizer.pad_token_id)
         sample = tokenizer.decode(out[0], skip_special_tokens=True)
-        print("sample:", sample)
+        if verbose:
+            print("sample:", sample)
 
-    result = {"config": config, "params": params, "ppl_before": ppl_before, "ppl_after": ppl_after,
-              "steps": step, "train_seconds": round(time.time() - t0, 2), "sample": sample}
+    result = {"task": "lm", "config": config, "params": params, "base": base, "best": best,
+              "final": history[-1], "selected": selected, "history": history, "steps": step,
+              "train_seconds": round(time.time() - t0, 2), "sample": sample,
+              "train_blocks": len(blocks["train"]), "train_tokens": int(blocks["train"].numel())}
     if config.get("output_dir"):
-        save_json(result, os.path.join(config["output_dir"], f"{config['model']}_s{config.get('seed', 0)}.json"))
-        if config.get("save_adapters", True):
-            torch.save(model.adapters.state_dict(), os.path.join(config["output_dir"], f"{config['model']}_adapters.pt"))
+        stem = f"{config.get('run_name', config['model'])}_n{config.get('n_train')}_s{config.get('seed', 0)}"
+        save_json(result, os.path.join(config["output_dir"], stem + ".json"))
+        result["weights_path"] = os.path.join(config["output_dir"], stem + ".pt")
+        torch.save(selected_state or model.adapter_state(), result["weights_path"])
     return result
 
 
 if __name__ == "__main__":
     res = run(cli(__doc__))
-    print(json.dumps({k: res[k] for k in ("params", "ppl_before", "ppl_after", "train_seconds")}, indent=2))
+    sel = res["selected"] or res["final"]
+    print(json.dumps({"params": res["params"], "base": res["base"], "selected": sel,
+                      "eval_ppl": {"base": math.exp(res["base"]["eval_loss"]), "adapted": math.exp(sel["eval_loss"])},
+                      "train_seconds": res["train_seconds"]}, indent=2))

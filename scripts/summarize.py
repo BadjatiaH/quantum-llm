@@ -20,6 +20,12 @@ not an advantage; beating the strongest one is.
 
 Comparisons are paired by seed: the same seed gives the same training subset
 to every model, so the per-seed difference removes subset-to-subset noise.
+
+LM adapter sweeps (rows with ``sel_loss``) are scored as −loss (mean token
+cross-entropy in nats), so higher is better everywhere: Δ > 0 means the quantum
+adapter has lower held-out loss, and the generalisation gap is eval − train loss.
+Model families are matched by name, so ``fourier_adapter_lm`` plays the role
+of ``fourier_head`` and so on.
 """
 import argparse
 import csv
@@ -38,26 +44,40 @@ def load(paths, metric=None):
                 print(f"warning: `{lab}` is in both {seen[lab]} and {path}; later rows win per seed")
             seen.setdefault(lab, path)
         rows += part
+    lm = bool(rows) and rows[0].get("sel_loss") not in (None, "") and rows[0].get("sel_acc") in (None, "")
     if metric is None:
-        metric = "sel_acc" if rows and rows[0].get("sel_acc") not in (None, "") else "final_acc"
-    train_col = "sel_train_acc" if rows and rows[0].get("sel_train_acc") not in (None, "") else "final_train_acc"
+        if lm:
+            metric = "sel_loss"
+        else:
+            metric = "sel_acc" if rows and rows[0].get("sel_acc") not in (None, "") else "final_acc"
+    if lm:
+        train_col, val_col = "sel_train_loss", "val_loss"
+    else:
+        train_col = "sel_train_acc" if rows and rows[0].get("sel_train_acc") not in (None, "") else "final_train_acc"
+        val_col = "val_acc"
+    sign = -1.0 if ("loss" in metric or "ppl" in metric) else 1.0  # always "higher is better" inside
+    base = defaultdict(list)
     acc = defaultdict(dict)    # (label, n) -> {seed: eval acc}
     train = defaultdict(dict)  # (label, n) -> {seed: train acc at the same checkpoint}
     val = defaultdict(dict)    # (label, n) -> {seed: validation acc}
     plist = defaultdict(list)
     for r in rows:
         key, seed = (r["label"], int(r["n_train"])), int(r["seed"])
-        acc[key][seed] = float(r[metric])
-        if r.get("val_acc") not in (None, ""):
-            val[key][seed] = float(r["val_acc"])
+        acc[key][seed] = sign * float(r[metric])
+        if r.get(val_col) not in (None, ""):
+            val[key][seed] = sign * float(r[val_col])
         if r.get(train_col) not in (None, ""):
-            train[key][seed] = float(r[train_col])
+            train[key][seed] = sign * float(r[train_col])
+        if r.get("base_loss") not in (None, ""):
+            base[int(r["n_train"])].append(float(r["base_loss"]))
         plist[r["label"]].append((int(r["trainable"]), int(r["quantum"]), int(r.get("mixer") or 0)))
     # median over rows: tuned ranks/layers can change the count from run to run
     params = {l: tuple(int(np.median([p[i] for p in ps])) for i in range(3)) for l, ps in plist.items()}
     labels = list(dict.fromkeys(r["label"] for r in rows))
     ns = sorted({int(r["n_train"]) for r in rows})
-    return acc, train, val, params, labels, ns, metric
+    info = {"metric": metric, "sign": sign, "lm": lm,
+            "base": {n: float(np.mean(v)) for n, v in base.items()}}
+    return acc, train, val, params, labels, ns, info
 
 
 def holm(pvals):
@@ -97,26 +117,42 @@ def main():
     p.add_argument("--metric", default=None, help="CSV column to compare (default: sel_acc if present)")
     args = p.parse_args()
 
-    acc, train, val, params, labels, ns, metric = load(args.csv, args.metric)
+    acc, train, val, params, labels, ns, info = load(args.csv, args.metric)
+    metric, sign, lm = info["metric"], info["sign"], info["lm"]
     quantum = args.quantum or [l for l in labels if "quantum" in l]
     classical = [l for l in labels if l not in quantum]
+    unit = "accuracy" if sign > 0 else "−loss (nats/token)"
+    size = "training blocks" if lm else "training examples"
 
-    lines = ["# Sweep summary", "", f"Source: {', '.join(f'`{c}`' for c in args.csv)}. Accuracy = `{metric}` on the eval split, "
-             "mean ± std over seeds.", "", "## Accuracy", ""]
+    lines = ["# Sweep summary", "", f"Source: {', '.join(f'`{c}`' for c in args.csv)}. "
+             f"Score = `{metric}` on the eval split, mean ± std over seeds"
+             + (" (loss in nats/token; perplexity = exp(loss)); n = training blocks." if lm else "."),
+             "", "## Scores", ""]
     lines.append("| model | params (quantum) | " + " | ".join(f"n={n}" for n in ns) + " |")
     lines.append("|---|---|" + "---|" * len(ns))
+    if info["base"]:
+        lines.append("| base model (no adapter) | 0 | " + " | ".join(
+            f"{info['base'][n]:.4f} (ppl {math.exp(info['base'][n]):.2f})" if n in info["base"] else "–"
+            for n in ns) + " |")
     for l in labels:
         cells = []
         for n in ns:
-            v = list(acc.get((l, n), {}).values())
-            cells.append(f"{np.mean(v):.3f} ± {np.std(v, ddof=1) if len(v) > 1 else 0:.3f}" if v else "–")
+            v = [sign * x for x in acc.get((l, n), {}).values()]
+            if not v:
+                cells.append("–")
+                continue
+            ppl = f" (ppl {math.exp(np.mean(v)):.2f})" if lm else ""
+            cells.append(f"{np.mean(v):.{4 if lm else 3}f} ± {np.std(v, ddof=1) if len(v) > 1 else 0:.{4 if lm else 3}f}{ppl}")
         t, q, _ = params[l]
         lines.append(f"| `{l}` | {t} ({q}) | " + " | ".join(cells) + " |")
 
     lines += ["", "## How to read the comparisons", "",
-              "Δ = mean per-seed accuracy difference ± std error; wins = seeds where quantum was higher; "
+              f"Δ = mean per-seed difference in {unit} ± std error (Δ > 0: quantum better"
+              + ("; for the LM, Δ is the reduction in held-out loss" if lm else "") +
+              "); wins = seeds where quantum was better; "
               "p = paired t-test (Wilcoxon in brackets when ≥ 6 seeds). With many comparisons, "
               "treat p < 0.05 as suggestive, not conclusive.", ""]
+    fmt = ".4f" if lm else ".3f"
 
     def cell(a, b, p_adj=None):
         r = paired_test(a, b)
@@ -124,7 +160,7 @@ def main():
             return "–"
         pw = f" [{r['p_w']:.2g}]" if not math.isnan(r["p_w"]) else ""
         ph = f", p_holm={p_adj:.2g}" if p_adj is not None else ""
-        return f"{r['mean']:+.3f} ± {r['se']:.3f}, {r['wins']}/{r['n']}, p={r['p_t']:.2g}{pw}{ph}"
+        return f"{r['mean']:+{fmt}} ± {r['se']:{fmt}}, {r['wins']}/{r['n']}, p={r['p_t']:.2g}{pw}{ph}"
 
     def family_table(title, note, opponent):
         """quantum − opponent(n) for every quantum model and n, Holm-corrected over the table."""
@@ -156,12 +192,15 @@ def main():
         cands = [c for c in cands if c in classical]
         return (lambda n: max(cands, key=lambda c: select_score(c, n))) if cands else (lambda n: None)
 
-    sel_note = ("chosen per n by mean *validation* accuracy, so the eval split plays no part in the choice"
-                if use_val else "chosen per n by mean eval accuracy (no validation column): this favours "
-                "the classical side")
+    sel_note = (f"chosen per n by mean *validation* {'loss' if lm else 'accuracy'}, so the eval split plays "
+                "no part in the choice" if use_val else "chosen per n by the eval mean (no validation "
+                "column): this favours the classical side")
 
-    surrogates = [l for l in classical if l.split("@")[0] == "fourier_head"]
-    reg_family = [l for l in classical if l.split("@")[0] in
+    def kind(label):  # fourier_adapter_lm -> fourier_head, so both tasks share the families
+        return label.split("@")[0].replace("_adapter_lm", "_head")
+
+    surrogates = [l for l in classical if kind(l) == "fourier_head"]
+    reg_family = [l for l in classical if kind(l) in
                   ("fourier_l2_head", "fourier_spectral_head", "fourier_lowrank_head", "fourier_cp_head")]
     lines += family_table(
         "Headline: quantum − best classical",
@@ -169,7 +208,7 @@ def main():
         best_of(classical))
     lines += family_table(
         "RQ1: quantum − exact Fourier surrogate (same function class)",
-        "`fourier_head` can represent every function the circuit can, with free coefficients. "
+        "`fourier_head` / `fourier_adapter_lm` can represent every function the circuit can, with free coefficients. "
         "Δ > 0: the circuit's constraints help (inductive bias). Δ ≈ 0: no evidence the circuit "
         "adds anything a classical model with the same function class lacks.", best_of(surrogates))
     lines += family_table(
@@ -183,10 +222,11 @@ def main():
     gap = {k: {s_: train[k][s_] - acc[k][s_] for s_ in acc[k] if s_ in train[k]} for k in acc}
     if any(gap.values()):
         from scipy import stats
-        lines += ["## Generalisation gap (train − eval accuracy)", "",
+        lines += [f"## Generalisation gap ({'eval − train loss' if lm else 'train − eval accuracy'})", "",
                   "Mixer params = trainable parameters in the part that differs between heads. "
                   "Caro et al. bound the gap of a circuit with T trainable gates by about "
-                  "sqrt(T log T / N); `caro` gives that scale for quantum models (T = circuit params). "
+                  "sqrt(T log T / N); `caro` gives that scale for quantum models (T = circuit params"
+                  + ("; not shown for the LM, where tokens are not independent samples). " if lm else "). ") +
                   "ρ = Spearman correlation between log mixer params and the gap, across the compressed "
                   "heads (mixer params > 0; they share compressor and output layer, so only the mixer "
                   "differs). Negative or ~0 ρ means parameter count does not explain who overfits.", "",
@@ -197,8 +237,8 @@ def main():
             cells = []
             for n in ns:
                 g = list(gap.get((l, n), {}).values())
-                caro = f" (caro {math.sqrt(T * math.log(T) / n):.2f})" if T > 1 else ""
-                cells.append(f"{np.mean(g):+.3f}{caro}" if g else "–")
+                caro = f" (caro {math.sqrt(T * math.log(T) / n):.2f})" if T > 1 and not lm else ""
+                cells.append(f"{np.mean(g):+{fmt}}{caro}" if g else "–")
             lines.append(f"| `{l}` | {params[l][2]} | " + " | ".join(cells) + " |")
         rho_cells = []
         for n in ns:
@@ -233,14 +273,16 @@ def main():
     for l in labels:
         xs, ms, ss = [], [], []
         for n in ns:
-            v = list(acc.get((l, n), {}).values())
+            v = [sign * x for x in acc.get((l, n), {}).values()]
             if v:
                 xs.append(n); ms.append(np.mean(v)); ss.append(np.std(v, ddof=1) if len(v) > 1 else 0)
         style = "-" if l in quantum else "--"
         ax.errorbar(xs, ms, yerr=ss, fmt=style + "o", capsize=3, label=l, lw=2 if l in quantum else 1)
     ax.set_xscale("log", base=2)
-    ax.set_xlabel("training examples")
-    ax.set_ylabel(f"eval accuracy ({metric})")
+    if info["base"]:
+        ax.axhline(np.mean(list(info["base"].values())), color="k", ls=":", lw=1, label="base model")
+    ax.set_xlabel(size)
+    ax.set_ylabel(f"eval {'loss (nats/token)' if lm else 'accuracy'} ({metric})")
     ax.grid(alpha=0.3)
     ax.legend(fontsize=8)
     fig.tight_layout()
@@ -259,7 +301,7 @@ def main():
             ax.set_title(f"n_train = {n}")
             ax.set_xlabel("mixer parameters (compressed heads)")
             ax.grid(alpha=0.3)
-        axes[0].set_ylabel("train − eval accuracy")
+        axes[0].set_ylabel("eval − train loss" if lm else "train − eval accuracy")
         fig.tight_layout()
         fig.savefig(args.out + "_gengap.png", dpi=150)
     print(f"\nwrote {args.out}.md, {args.out}.png" + (f", {args.out}_gengap.png" if any(gap.values()) else ""))

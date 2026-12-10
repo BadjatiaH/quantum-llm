@@ -32,12 +32,20 @@ import yaml
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from models import SKLEARN_MODELS  # noqa: E402
-from train_classifier import run  # noqa: E402
+from models import LM_REGISTRY, SKLEARN_MODELS  # noqa: E402
+from train_classifier import run as run_classifier  # noqa: E402
 from utils import load_config  # noqa: E402
 
 DEFAULT_MODELS = ["linear_head", "mlp_head", "mlp_matched_head", "fourier_head", "fourier_sep_head",
                   "compress_only_head", "quantum_noent_head", "quantum_head"]
+
+
+def run(cfg):
+    """Classification heads -> train_classifier; *_adapter_lm -> train_lm (n_train = blocks)."""
+    if cfg["model"] in LM_REGISTRY:
+        from train_lm import run as run_lm
+        return run_lm(cfg)
+    return run_classifier(cfg)
 
 
 def parse_spec(spec):
@@ -64,6 +72,9 @@ def parse_tune(items):
 
 
 def _score(res):
+    """Higher is better: validation accuracy (classification) or -validation loss (LM)."""
+    if res.get("task") == "lm":
+        return (-(res["selected"] or {"val_loss": float("inf")})["val_loss"],)
     sel = res["selected"] or {"val_acc": -1.0, "val_loss": 0.0}
     return (sel["val_acc"], -sel["val_loss"])
 
@@ -92,7 +103,8 @@ def run_tuned(cfg, grid, trials_writer, label):
         sel = res["selected"] or {}
         trials_writer.writerow({"label": label, "n_train": cfg["n_train"], "seed": cfg["seed"], "hp": tag,
                                 "val_acc": sel.get("val_acc"), "sel_acc": sel.get("eval_acc"),
-                                "final_acc": res["final"]["eval_acc"]})
+                                "final_acc": res["final"].get("eval_acc"), "val_loss": sel.get("val_loss"),
+                                "sel_loss": sel.get("eval_loss"), "final_loss": res["final"].get("eval_loss")})
         if best is None or _score(res) > _score(best):
             best = res
     if out_dir:  # copy the chosen trial to the canonical name diagnose.py expects
@@ -101,6 +113,33 @@ def run_tuned(cfg, grid, trials_writer, label):
         for ext in (".json", ".pt"):
             shutil.copyfile(src + ext, os.path.join(out_dir, stem + ext))
     return best
+
+
+def make_row(spec, name, n, seed, res):
+    cfg = res["config"]  # includes registry defaults
+    sel = res["selected"] or {}
+    quantum = res["params"]["quantum"] > 0
+    row = {"label": spec, "model": name,
+           "circuit": cfg.get("circuit", "qufex_circuit") if quantum else "",
+           "n_qubits": cfg.get("n_qubits"), "n_layers": cfg.get("n_layers"),
+           "entangle": cfg.get("entangle", True) if quantum else "",
+           "n_train": n, "seed": seed,
+           "trainable": res["params"]["trainable"], "quantum": res["params"]["quantum"],
+           "mixer": res["params"]["mixer"], "hp": res["hp"], "sel_step": sel.get("step", ""),
+           "train_seconds": res["train_seconds"]}
+    if res.get("task") == "lm":
+        row.update({"sel_loss": sel.get("eval_loss", res["final"]["eval_loss"]),
+                    "val_loss": sel.get("val_loss", ""),
+                    "sel_train_loss": sel.get("train_loss", res["final"]["train_loss"]),
+                    "final_loss": res["final"]["eval_loss"], "base_loss": res["base"]["eval_loss"],
+                    "train_tokens": res["train_tokens"]})
+    else:
+        row.update({"sel_acc": sel.get("eval_acc", res["final"]["eval_acc"]),
+                    "val_acc": sel.get("val_acc", ""),
+                    "final_acc": res["final"]["eval_acc"], "best_acc": res["best"]["acc"],
+                    "sel_train_acc": sel.get("train_acc", res["final"]["train_acc"]),
+                    "final_train_acc": res["final"]["train_acc"]})
+    return row
 
 
 def main():
@@ -130,11 +169,13 @@ def main():
     os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
     fields = ["label", "model", "circuit", "n_qubits", "n_layers", "entangle", "n_train", "seed",
               "trainable", "quantum", "mixer", "hp", "sel_acc", "val_acc", "sel_step", "final_acc",
-              "best_acc", "sel_train_acc", "final_train_acc", "train_seconds"]
+              "best_acc", "sel_train_acc", "final_train_acc", "train_seconds",
+              # LM adapters (mean token cross-entropy, nats; perplexity = exp)
+              "sel_loss", "val_loss", "sel_train_loss", "final_loss", "base_loss", "train_tokens"]
     trials_path = os.path.splitext(args.out)[0] + ".trials.csv"
     trials_f = open(trials_path, "a" if args.resume and os.path.exists(trials_path) else "w", newline="")
     trials = csv.DictWriter(trials_f, fieldnames=["label", "n_train", "seed", "hp", "val_acc", "sel_acc",
-                                                  "final_acc"])
+                                                  "final_acc", "val_loss", "sel_loss", "final_loss"])
     if trials_f.tell() == 0:
         trials.writeheader()
 
@@ -163,26 +204,12 @@ def main():
                     else:
                         res = run(cfg)
                         res["hp"] = f"C={res['selected']['C']}" if name in SKLEARN_MODELS and res["selected"] else ""
-                    cfg = res["config"]  # includes registry defaults
-                    sel = res["selected"] or {}
-                    quantum = res["params"]["quantum"] > 0
-                    row = {"label": spec, "model": name,
-                           "circuit": cfg.get("circuit", "qufex_circuit") if quantum else "",
-                           "n_qubits": cfg.get("n_qubits"), "n_layers": cfg.get("n_layers"),
-                           "entangle": cfg.get("entangle", True) if quantum else "",
-                           "n_train": n, "seed": seed,
-                           "trainable": res["params"]["trainable"], "quantum": res["params"]["quantum"],
-                           "mixer": res["params"]["mixer"], "hp": res["hp"],
-                           "sel_acc": sel.get("eval_acc", res["final"]["eval_acc"]),
-                           "val_acc": sel.get("val_acc", ""), "sel_step": sel.get("step", ""),
-                           "final_acc": res["final"]["eval_acc"], "best_acc": res["best"]["acc"],
-                           "sel_train_acc": sel.get("train_acc", res["final"]["train_acc"]),
-                           "final_train_acc": res["final"]["train_acc"],
-                           "train_seconds": res["train_seconds"]}
+                    row = make_row(spec, name, n, seed, res)
                     writer.writerow(row)
                     f.flush()
-                    print(f"n={n:5d} seed={seed} {spec:45s} acc={row['sel_acc']:.3f} "
-                          f"{row['hp']} ({row['train_seconds']:.0f}s)")
+                    score = (f"loss={row['sel_loss']:.4f} (base {row['base_loss']:.4f})" if res.get("task") == "lm"
+                             else f"acc={row['sel_acc']:.3f}")
+                    print(f"n={n:5d} seed={seed} {spec:45s} {score} {row['hp']} ({row['train_seconds']:.0f}s)")
     trials_f.close()
 
 

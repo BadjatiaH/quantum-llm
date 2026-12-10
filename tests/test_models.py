@@ -291,3 +291,64 @@ def test_fourier_surrogate_reproduces_trained_circuit(tmp_path):
                     "--out", str(tmp_path / "d.json")], cwd=root, env=env, check=True, capture_output=True)
     sur = json.load(open(tmp_path / "d.json"))[0]["fourier_surrogate"]
     assert sur["oracle"]["r2_mean"] > 0.999 and sur["oracle"]["agreement_with_quantum"] > 0.99
+
+
+# ---------------------------------------------------------------------------
+# Generative arm: LM adapters in the research pipeline
+# ---------------------------------------------------------------------------
+LLAMA = {"model_type": "llama", "hidden_size": 32, "intermediate_size": 64, "num_hidden_layers": 2,
+         "num_attention_heads": 2, "num_key_value_heads": 2, "vocab_size": 50}
+
+
+def test_lm_blocks_low_data_split(tmp_path):
+    from data import load_lm_blocks
+    path = tmp_path / "corpus.txt"
+    path.write_text("".join(chr(97 + i % 26) for i in range(20000)))
+    tok = lambda t, return_tensors=None: {"input_ids": torch.tensor([[ord(c) for c in t]])}  # noqa: E731
+    cfg = {"text_file": str(path), "block_size": 16, "n_train": 10, "n_val": 4, "max_eval_blocks": 5,
+           "use_cache": False}
+    a, b = load_lm_blocks({**cfg, "seed": 0}, tok), load_lm_blocks({**cfg, "seed": 1}, tok)
+    assert a["train"].shape == (10, 16) and a["val"].shape == (4, 16) and a["eval"].shape == (5, 16)
+    assert not torch.equal(a["train"], b["train"])          # seeds see different subsets
+    assert torch.equal(a["eval"], b["eval"]) and torch.equal(a["val"], b["val"])  # fixed across seeds
+
+
+@pytest.mark.parametrize("name", list(LM_REGISTRY))
+def test_adapter_lm_llama_architecture(name):
+    """SmolLM is a Llama-architecture model; every adapter must hook into it and start as identity."""
+    model = get_model({"model": name, "random_backbone": LLAMA, "n_qubits": 4, "n_layers": 2,
+                       "device": "torch"}).eval()
+    ids = torch.randint(0, 50, (2, 6))
+    with torch.no_grad():
+        with_adapter = model(ids).logits
+        model.remove_hooks()
+        without = model(ids).logits
+    assert torch.equal(with_adapter, without)
+
+
+def test_lm_sweep_summarize_diagnose(tmp_path):
+    import csv
+    import json
+    import subprocess
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    env = {**os.environ, "PYTHONPATH": root}
+    out, runs = tmp_path / "lm.csv", tmp_path / "runs"
+    subprocess.run([sys.executable, "scripts/low_data_sweep.py", "--config", "configs/smoke_lm.yaml",
+                    "--set", "steps=10", "eval_every=5", f"output_dir={runs}",
+                    "--models", "bottleneck_adapter_lm", "fourier_adapter_lm", "quantum_adapter_lm",
+                    "--n-train", "8", "--seeds", "0", "1", "--tune", "mixer_lr=0.003,0.03", "--out", str(out)],
+                   cwd=root, env=env, check=True, capture_output=True)
+    rows = list(csv.DictReader(open(out)))
+    assert len(rows) == 6 and all(float(r["sel_loss"]) > 0 and r["base_loss"] for r in rows)
+    trials = list(csv.DictReader(open(tmp_path / "lm.trials.csv")))
+    assert sum(t["label"] == "bottleneck_adapter_lm" for t in trials) == 2  # no mixer: 1 trial per seed
+    subprocess.run([sys.executable, "scripts/summarize.py", str(out), "--out", str(tmp_path / "s")],
+                   cwd=root, env=env, check=True, capture_output=True)
+    md = (tmp_path / "s.md").read_text()
+    assert "base model (no adapter)" in md and "RQ1" in md and "eval − train loss" in md
+    subprocess.run([sys.executable, "scripts/diagnose.py", "run", str(runs / "quantum_adapter_lm_n8_s0.json"),
+                    "--out", str(tmp_path / "d.json")], cwd=root, env=env, check=True, capture_output=True)
+    rep = json.load(open(tmp_path / "d.json"))[0]
+    sur = rep["adapters"][0]["fourier_surrogate"]
+    assert rep["task"] == "lm" and sur["oracle"]["r2_mean"] > 0.999
+    assert sur["oracle"]["eval_loss"] == pytest.approx(rep["eval_loss"], abs=1e-4)

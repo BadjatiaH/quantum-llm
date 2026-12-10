@@ -7,13 +7,21 @@
 #   bash scripts/run_poc.sh 3   # mechanism: circuit / depth / entanglement / width / init
 #   bash scripts/run_poc.sh 4   # diagnostics: entanglement, interaction share, Fourier surrogate fit
 #   bash scripts/run_poc.sh 5   # RQ2: regularised / parameter-matched surrogates, generalisation gap
+# Generative arm (per-token adapters in a frozen SmolLM2-135M, WikiText-2):
+#   bash scripts/run_poc.sh 6   # LM-RQ1: quantum adapter vs exact Fourier surrogate + standard adapter
+#   bash scripts/run_poc.sh 7   # LM-RQ2: regularised / parameter-matched surrogate adapters
+#   bash scripts/run_poc.sh 8   # LM diagnostics: surrogate swapped into the LM, entanglement use
 # SEEDS="0 1 2" bash scripts/run_poc.sh 2   # fewer seeds for a quicker first pass
+# LM_SEEDS / LM_NS do the same for stages 6-8
 set -euo pipefail
 cd "$(dirname "$0")/.."
 STAGE="${1:-1}"
 CFG=configs/poc_sst2.yaml
 SEEDS="${SEEDS:-0 1 2 3 4 5 6 7 8 9}"   # >= 6 seeds enables the Wilcoxon test
 NS="16 32 64 128 256 1024"
+LM_CFG=configs/poc_lm.yaml
+LM_SEEDS="${LM_SEEDS:-0 1 2 3 4}"
+LM_NS="${LM_NS:-8 32 128 512}"         # training blocks of 128 tokens: 1k .. 65k tokens
 mkdir -p results
 
 # RQ1 opponents: IonQ-style baselines on the full embedding, generic heads, and the
@@ -24,6 +32,15 @@ QUANTUM="quantum_noent_head quantum_head"
 TUNE="lr=0.0003,0.001,0.003 mixer_lr=0.001,0.01"
 # RQ2: regularisation strengths / ranks, also selected on validation.
 RQ2_MODELS="fourier_l2_head fourier_spectral_head fourier_lowrank_head fourier_cp_head mlp_matched_head@mixer_l2=0.001"
+# LM runs cost ~100x a head run, so the LM grid is smaller (still identical for every model).
+LM_TUNE="mixer_lr=0.001,0.01"
+LM_BASELINES="bottleneck_adapter_lm mlp_adapter_lm mlp_matched_adapter_lm fourier_adapter_lm fourier_sep_adapter_lm compress_only_adapter_lm"
+LM_QUANTUM="quantum_noent_adapter_lm quantum_adapter_lm"
+LM_RQ2_MODELS="fourier_l2_adapter_lm fourier_spectral_adapter_lm fourier_lowrank_adapter_lm fourier_cp_adapter_lm"
+LM_RQ2_GRID="fourier_l2_adapter_lm:mixer_l2=0.0001,0.001,0.01
+             fourier_spectral_adapter_lm:fourier_spectral=0.0001,0.001,0.01
+             fourier_lowrank_adapter_lm:fourier_rank=1,4
+             fourier_cp_adapter_lm:fourier_rank=match,4"
 RQ2_GRID="fourier_l2_head:mixer_l2=0.00001,0.0001,0.001,0.01,0.1
           fourier_spectral_head:fourier_spectral=0.00001,0.0001,0.001,0.01,0.1
           fourier_lowrank_head:fourier_rank=1,2,4,8
@@ -31,7 +48,10 @@ RQ2_GRID="fourier_l2_head:mixer_l2=0.00001,0.0001,0.001,0.01,0.1
 
 case "$STAGE" in
   0)  python scripts/low_data_sweep.py --config $CFG --set output_dir=null \
-        --models $BASELINES $QUANTUM $RQ2_MODELS --n-train 1024 --seeds 0 --out results/timing.csv ;;
+        --models $BASELINES $QUANTUM $RQ2_MODELS --n-train 1024 --seeds 0 --out results/timing.csv
+      python scripts/low_data_sweep.py --config $LM_CFG --set output_dir=null \
+        --models bottleneck_adapter_lm fourier_adapter_lm quantum_adapter_lm --n-train 512 --seeds 0 \
+        --out results/timing_lm.csv ;;
   1)  python scripts/low_data_sweep.py --config $CFG --set steps=300 output_dir=runs/pilot \
         --models $BASELINES $QUANTUM --n-train 32 256 --seeds 0 --out results/pilot.csv
       python scripts/summarize.py results/pilot.csv --out results/pilot ;;
@@ -61,5 +81,17 @@ case "$STAGE" in
       python scripts/low_data_sweep.py --config $CFG --resume --tune $TUNE --tune-model $RQ2_GRID \
         --models $RQ2_MODELS "quantum_head@n_layers=4" --n-train $NS --seeds $SEEDS --out results/rq2.csv
       python scripts/summarize.py results/main.csv results/rq2.csv --out results/rq2 ;;
-  *)  echo "usage: $0 {0|1|2|3|4|5}"; exit 1 ;;
+  6)  python scripts/low_data_sweep.py --config $LM_CFG --resume --tune $LM_TUNE \
+        --models $LM_BASELINES $LM_QUANTUM --n-train $LM_NS --seeds $LM_SEEDS --out results/lm_main.csv
+      python scripts/summarize.py results/lm_main.csv --out results/lm_main ;;
+  7)  # needs stage 6; pooled so the quantum runs are reused
+      python scripts/low_data_sweep.py --config $LM_CFG --resume --tune $LM_TUNE --tune-model $LM_RQ2_GRID \
+        --models $LM_RQ2_MODELS "quantum_adapter_lm@n_layers=4" --n-train $LM_NS --seeds $LM_SEEDS \
+        --out results/lm_rq2.csv
+      python scripts/summarize.py results/lm_main.csv results/lm_rq2.csv --out results/lm_rq2 ;;
+  8)  python scripts/diagnose.py run runs/poc_lm/quantum_adapter_lm_n8_s*.json \
+                                     runs/poc_lm/quantum_adapter_lm_n512_s*.json \
+                                     runs/poc_lm/quantum_noent_adapter_lm_n512_s*.json \
+        --out results/lm_diagnostics.json ;;
+  *)  echo "usage: $0 {0|1|2|3|4|5|6|7|8}"; exit 1 ;;
 esac

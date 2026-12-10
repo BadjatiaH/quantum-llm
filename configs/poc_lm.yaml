@@ -1,0 +1,42 @@
+# Research config for the generative arm: per-token adapters in a frozen
+# SmolLM2-135M, low-data language modelling on WikiText-2.
+# Same protocol as configs/poc_sst2.yaml (fixed steps, mixer_lr for every mixer,
+# selection on a validation split, eval split used only for the reported number).
+#
+# Sized for a 4 GB laptop GPU (RTX 2050): the 135M model in fp32 is ~0.55 GB, only
+# the adapter (after the last block) is trained, so backward stops there, and the
+# 8-qubit circuit runs per token on the GPU (device: torch): 4 x 128 = 512 circuits per step.
+backbone: HuggingFaceTB/SmolLM2-135M
+dataset:
+  name: Salesforce/wikitext
+  subset: wikitext-2-raw-v1
+  train_split: train            # n_train blocks drawn at random per seed
+  val_split: validation         # n_val blocks: checkpoint + hyperparameter selection
+  eval_split: test              # max_eval_blocks: the reported number
+# text_file: data/my_corpus.txt  # domain adaptation instead (split 90/5/5); larger gains expected
+
+block_size: 128
+n_val: 32
+max_eval_blocks: 64             # 8k tokens
+max_train_eval_blocks: 32       # train loss for the generalisation gap
+
+adapter_layers: 1               # after the last transformer block
+gate_init: 0.0                  # step 0 = base model exactly
+
+circuit: qufex_circuit
+n_qubits: 8
+n_layers: 2
+device: torch
+quantum_init_scale: 0.01
+
+steps: 300
+eval_every: 50
+batch_size: 4
+eval_batch_size: 8
+lr: 0.001
+mixer_lr: 0.01
+weight_decay: 0.0
+grad_clip: 1.0
+prompt: "The history of quantum computing"
+max_new_tokens: 30
+output_dir: runs/poc_lm

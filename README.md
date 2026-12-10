@@ -43,7 +43,8 @@ model (`tests/test_zero_gate_is_identity`), and generation keeps working through
 | `fourier_spectral_head` | `fourier_head` + penalty ∝ total frequency² (`fourier_spectral`) | RQ2: a simplicity bias toward low-order terms |
 | `fourier_lowrank_head` | rank-r coefficient matrix (`fourier_rank`) | RQ2: low-rank head |
 | `fourier_cp_head` | CP-factorised Fourier model, `fourier_rank: match` = same parameter count as the circuit (32) | RQ2: is it just having few parameters? |
-| `quantum_adapter_lm`, `quantum_noent_adapter_lm`, `mlp_adapter_lm`, `fourier_sep_adapter_lm`, `compress_only_adapter_lm` | same idea, per token inside the LM | |
+| `*_adapter_lm` | the same mixers, per token inside the LM: `quantum_`, `quantum_noent_`, `mlp_`, `mlp_matched_`, `fourier_`, `fourier_sep_`, `compress_only_`, `fourier_l2_`, `fourier_spectral_`, `fourier_lowrank_`, `fourier_cp_adapter_lm` | each plays the same role as its `*_head` twin |
+| `bottleneck_adapter_lm` | standard Houlsby adapter D → D/4 → D (no n_qubits squeeze), zero-gated | the adapter a practitioner would use (the LM's `logreg_sk`) |
 
 Every quantum model swaps only the `mixer`, so a comparison isolates the circuit.
 `count_parameters` reports quantum vs. classical trainable params; report both.
@@ -67,14 +68,15 @@ Batching uses PennyLane parameter broadcasting, so B·T circuits run in one call
 
 ```bash
 pip install -r requirements.txt
-pytest -q                                            # offline, ~5 s
+pytest -q                                            # offline, ~1 min
 python train_classifier.py --config configs/smoke_test.yaml   # offline smoke run
+python train_lm.py --config configs/smoke_lm.yaml             # offline LM-adapter smoke run
 
 # Real runs (download from Hugging Face)
 python train_classifier.py --config configs/sst2_quantum_head.yaml
 python train_classifier.py --config configs/sst2_quantum_head.yaml --set circuit=qbnet_circuit n_qubits=4
 python train_lm.py --config configs/smollm_quantum_adapter.yaml
-python train_lm.py --config configs/smollm_quantum_adapter.yaml --set mixer=mlp   # classical control
+python train_lm.py --config configs/smollm_quantum_adapter.yaml --set model=mlp_adapter_lm   # classical control
 ```
 
 Override any config key with `--set key=value` (dotted keys work: `dataset.name=imdb`).
@@ -104,7 +106,9 @@ evaluation-only in practice.
 
 ## Research questions
 
-The repo is built to answer two open questions about quantum heads on frozen LLMs.
+The repo is built to answer two open questions about quantum heads on frozen LLMs,
+asked twice: for a classification head on a frozen encoder (stages 1–5) and for
+per-token adapters inside a frozen generative LM (stages 6–8, see "The generative arm").
 
 **RQ1: does a quantum head beat a classical model with exactly the same function class,
 on text, with little data?** To our knowledge, industry results compare quantum heads with logistic
@@ -153,6 +157,44 @@ Holm-correct over every (quantum model × n) cell, and the opponent ("best class
 "best regularised") is chosen on **validation** accuracy so the eval split is used for
 nothing but the final number.
 
+### The generative arm (stages 6–8)
+
+Both questions are asked again for a **generative** model: per-token adapters after
+the last block of a frozen **SmolLM2-135M**, trained on WikiText-2 language modelling
+with little data (`configs/poc_lm.yaml`). Every token's hidden state goes through
+compress → circuit → expand, gated back into the residual stream, and the model keeps
+generating text (each run saves a sample). As far as we know, no one has run the same-function-class
+Fourier control for quantum adapters in a generative LM (HyQuT, arXiv:2511.10653, compares
+against classical adapters only).
+
+| | classification heads (stages 1–5) | LM adapters (stages 6–8) |
+|---|---|---|
+| backbone | frozen MiniLM encoder | frozen SmolLM2-135M decoder |
+| circuit runs | once per sentence | once per token (B·T per step) |
+| data size `n` | labelled sentences, 16–1024 | 128-token blocks, 8–512 (1k–65k tokens), random per seed |
+| selection / test split | 200 from SST-2 train / SST-2 validation | WikiText validation (32 blocks) / WikiText test (64 blocks) |
+| score | accuracy | held-out loss (nats/token; ppl = exp), shown against the base model |
+| practitioner baseline | `logreg_sk`, `svc_rbf_sk` | `bottleneck_adapter_lm` (standard adapter) |
+| exact surrogate (RQ1) | `fourier_head` | `fourier_adapter_lm` |
+| RQ2 surrogates | `fourier_{l2,spectral,lowrank,cp}_head` | `fourier_{l2,spectral,lowrank,cp}_adapter_lm` |
+| surrogate swap (diagnostics) | accuracy / agreement with the surrogate | `gain_retained`: share of the adapter's loss reduction the surrogate keeps |
+
+In the summaries the LM score is −loss, so Δ > 0 always means "quantum better" (lower
+held-out loss) and the RQ1/RQ2/Holm/generalisation-gap machinery is shared. The Caro
+scale is not shown for the LM: tokens are not independent samples.
+
+| stage | answers | output |
+|---|---|---|
+| 6 | LM-RQ1 (5 seeds × 4 sizes, `mixer_lr` tuned) | `results/lm_main.md` |
+| 7 | LM-RQ2 (pooled with stage 6) | `results/lm_rq2.md`, `results/lm_rq2_gengap.png` |
+| 8 | surrogate swapped into the LM, entanglement use per token | `results/lm_diagnostics.json` |
+
+Caveats specific to the LM arm. WikiText is close to SmolLM's pretraining data, so
+gains over the base model will be small; `text_file:` (a domain corpus) gives a
+stronger signal. One run is about 100× a head run, so the LM grid tunes only `mixer_lr`
+(still the same grid for every model) and uses 5 seeds by default. Run stage 0 first
+for timings on your GPU, and set `LM_SEEDS` / `LM_NS` to trim.
+
 ## Proof of concept: running the study
 
 `scripts/run_poc.sh` runs the whole study in stages (config: `configs/poc_sst2.yaml`).
@@ -169,7 +211,11 @@ bash scripts/run_poc.sh 2   # RQ1: 10 seeds × 6 sizes, tuned (hours; resumable)
 bash scripts/run_poc.sh 3   # mechanism: depth, circuit, entanglement, width, init variants
 bash scripts/run_poc.sh 4   # diagnostics + Fourier surrogate of trained circuits + trainability
 bash scripts/run_poc.sh 5   # RQ2: regularised / parameter-matched surrogates (after stage 2)
+bash scripts/run_poc.sh 6   # LM-RQ1: SmolLM2 adapters vs exact surrogate + standard adapter
+bash scripts/run_poc.sh 7   # LM-RQ2 (after stage 6)
+bash scripts/run_poc.sh 8   # LM diagnostics: surrogate swapped into the LM
 SEEDS="0 1 2" bash scripts/run_poc.sh 2   # quicker first pass
+LM_SEEDS="0 1" LM_NS="8 128" bash scripts/run_poc.sh 6   # quick LM pass
 ```
 
 #### Protocol (what keeps the comparison fair)
@@ -254,7 +300,7 @@ trial, so you can see how sensitive each model is to its learning rate.
 circuits/        circuit registry + definitions; torch_sim.py (built-in GPU simulator)
 models/          backbone loading, quantum layers/mixers, heads, adapter LM, registry
 data.py          HF datasets, balanced low-data subsampling, synthetic offline data
-train_classifier.py, train_lm.py
+train_classifier.py, train_lm.py   (same protocol: fixed steps, val selection, penalties)
 scripts/         low_data_sweep.py, summarize.py, diagnose.py, run_poc.sh
 configs/         YAML configs
 tests/           offline tests with tiny random backbones

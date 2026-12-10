@@ -12,7 +12,7 @@ import torch
 from torch import nn
 
 from models.backbone import freeze, hidden_size, load_backbone, transformer_blocks
-from models.quantum_layers import QuantumBottleneck
+from models.quantum_layers import BottleneckAdapter, QuantumBottleneck, mixer_penalty
 
 
 class AdapterLM(nn.Module):
@@ -30,7 +30,8 @@ class AdapterLM(nn.Module):
         if not 1 <= n_adapt <= len(blocks):
             raise ValueError(f"adapter_layers must be in [1, {len(blocks)}]")
         self.adapted_indices = list(range(len(blocks) - n_adapt, len(blocks)))
-        self.adapters = nn.ModuleList(QuantumBottleneck(d_model, config) for _ in self.adapted_indices)
+        block_cls = BottleneckAdapter if config.get("adapter_type") == "bottleneck" else QuantumBottleneck
+        self.adapters = nn.ModuleList(block_cls(d_model, config) for _ in self.adapted_indices)
 
         self._hooks = [
             blocks[i].register_forward_hook(self._make_hook(adapter))
@@ -51,6 +52,15 @@ class AdapterLM(nn.Module):
     @torch.no_grad()
     def generate(self, *args, **kwargs):
         return self.lm.generate(*args, **kwargs)
+
+    def penalty(self):
+        """Sum of the adapters' mixer penalties (mixer_l2, Fourier spectral), or None."""
+        terms = [mixer_penalty(a.mixer, self.config) for a in self.adapters if hasattr(a, "mixer")]
+        terms = [t for t in terms if t is not None]
+        return sum(terms) if terms else None
+
+    def adapter_state(self):
+        return {k: v.detach().cpu().clone() for k, v in self.adapters.state_dict().items()}
 
     def remove_hooks(self):
         for h in self._hooks:

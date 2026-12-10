@@ -46,12 +46,22 @@ SKLEARN_MODELS = {
 }
 
 # Causal LM (frozen decoder + per-token residual adapters)
+# Mirrors the classification heads one to one, so RQ1/RQ2 can be asked per token.
 LM_REGISTRY = {
     "quantum_adapter_lm": _with(AdapterLM, mixer="quantum"),
     "quantum_noent_adapter_lm": _with(AdapterLM, mixer="quantum", entangle=False),
+    # Standard Houlsby adapter (no n_qubits squeeze): the practitioner's baseline
+    "bottleneck_adapter_lm": _with(AdapterLM, adapter_type="bottleneck"),
     "mlp_adapter_lm": _with(AdapterLM, mixer="mlp"),
+    "mlp_matched_adapter_lm": _with(AdapterLM, mixer="mlp", mixer_hidden="match"),
+    "fourier_adapter_lm": _with(AdapterLM, mixer="fourier", fourier_mode="tensor"),
     "fourier_sep_adapter_lm": _with(AdapterLM, mixer="fourier", fourier_mode="separable"),
     "compress_only_adapter_lm": _with(AdapterLM, mixer="identity"),
+    # RQ2
+    "fourier_l2_adapter_lm": _with(AdapterLM, mixer="fourier", fourier_mode="tensor", mixer_l2=1e-3),
+    "fourier_spectral_adapter_lm": _with(AdapterLM, mixer="fourier", fourier_mode="tensor", fourier_spectral=1e-3),
+    "fourier_lowrank_adapter_lm": _with(AdapterLM, mixer="fourier", fourier_mode="lowrank", fourier_rank=2),
+    "fourier_cp_adapter_lm": _with(AdapterLM, mixer="fourier", fourier_mode="cp", fourier_rank="match"),
 }
 
 MODEL_REGISTRY = {**CLASSIFIER_REGISTRY, **LM_REGISTRY}

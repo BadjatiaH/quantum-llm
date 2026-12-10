@@ -90,39 +90,78 @@ def _synthetic_classification(spec, seed):
 # Language modelling
 # ---------------------------------------------------------------------------
 def load_lm_blocks(config, tokenizer=None):
-    """Return dict(train=LongTensor[N, block], eval=LongTensor[M, block])."""
+    """Return dict(train=LongTensor[N, block], eval=..., val=... if available).
+
+    Low-data control: ``n_train`` training blocks (alias ``max_train_blocks``) are
+    drawn at random from all training blocks with ``seed``, so each seed sees a
+    different subset (as in the classification sweep). ``n_val`` validation
+    blocks (used for checkpoint / hyperparameter selection) and
+    ``max_eval_blocks`` eval blocks are fixed across seeds. With a HF dataset the
+    splits are its train / validation / test (wikitext has all three); with
+    ``text_file`` the text is cut 90 / 5 / 5.
+    """
     block = config.get("block_size", 128)
+    seed = config.get("seed", 0)
+    n_train = config.get("n_train") or config.get("max_train_blocks")
+    n_val, n_eval = config.get("n_val"), config.get("max_eval_blocks", 64)
+
     if config.get("synthetic"):
         s = config["synthetic"]
-        g = torch.Generator().manual_seed(config.get("seed", 0))
+        g = torch.Generator().manual_seed(seed)
         base = torch.randint(0, s.get("vocab_size", 100), (block,), generator=g)
         def make(n):  # a repeated pattern with noise, so loss can drop quickly
             x = base.repeat(n, 1)
             noise = torch.rand(x.shape, generator=g) < 0.1
             x[noise] = torch.randint(0, s.get("vocab_size", 100), (int(noise.sum()),), generator=g)
             return x
-        return {"train": make(s.get("n_train", 32)), "eval": make(s.get("n_eval", 8))}
+        out = {"train": make(n_train or s.get("n_train", 32)), "eval": make(s.get("n_eval", 8))}
+        if n_val:
+            out["val"] = make(n_val)
+        return out
+
+    ids = _lm_token_ids(config, tokenizer)
+    out = {}
+    for k, limit in (("train", None), ("val", n_val), ("eval", n_eval)):
+        if k not in ids or (k == "val" and not n_val):
+            continue
+        n = len(ids[k]) // block
+        blocks = ids[k][: n * block].view(n, block)
+        if k == "train" and n_train:
+            perm = torch.randperm(n, generator=torch.Generator().manual_seed(seed))[: n_train]
+            blocks = blocks[perm.sort().values]
+        elif limit:
+            blocks = blocks[:limit]
+        out[k] = blocks
+    return out
+
+
+def _lm_token_ids(config, tokenizer):
+    """Token ids per split, cached on disk (tokenizing wikitext every run is slow)."""
+    import hashlib
+    import json
+    import os
+    d = config.get("dataset", {})
+    key = json.dumps({"tok": config.get("tokenizer", config.get("backbone")), "file": config.get("text_file"),
+                      "d": d}, sort_keys=True, default=str)
+    path = os.path.join(config.get("token_cache_dir", "cache/lm_tokens"),
+                        hashlib.sha1(key.encode()).hexdigest()[:16] + ".pt")
+    if config.get("use_cache", True) and os.path.exists(path):
+        return torch.load(path)
 
     if config.get("text_file"):
         with open(config["text_file"], encoding="utf-8") as f:
             text = f.read()
-        split = int(0.95 * len(text))
-        texts = {"train": text[:split], "eval": text[split:]}
+        a, b = int(0.90 * len(text)), int(0.95 * len(text))
+        texts = {"train": text[:a], "val": text[a:b], "eval": text[b:]}
     else:
         from datasets import load_dataset
-        d = config.get("dataset", {})
         ds = load_dataset(d.get("name", "Salesforce/wikitext"), d.get("subset", "wikitext-2-raw-v1"))
         field = d.get("text_field", "text")
-        texts = {"train": "\n".join(ds[d.get("train_split", "train")][field]),
-                 "eval": "\n".join(ds[d.get("eval_split", "validation")][field])}
-
-    out = {}
-    limits = {"train": config.get("max_train_blocks"), "eval": config.get("max_eval_blocks", 64)}
-    for k, text in texts.items():
-        ids = tokenizer(text, return_tensors="pt")["input_ids"][0]
-        n = len(ids) // block
-        blocks = ids[: n * block].view(n, block)
-        if limits[k]:
-            blocks = blocks[: limits[k]]
-        out[k] = blocks
-    return out
+        names = {"train": d.get("train_split", "train"), "val": d.get("val_split", "validation"),
+                 "eval": d.get("eval_split", "test")}
+        texts = {k: "\n".join(ds[v][field]) for k, v in names.items() if v in ds}
+    ids = {k: tokenizer(t, return_tensors="pt")["input_ids"][0] for k, t in texts.items()}
+    if config.get("use_cache", True):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        torch.save(ids, path)
+    return ids

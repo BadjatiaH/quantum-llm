@@ -1,0 +1,27 @@
+# Offline smoke test for the LM adapter path: tiny random GPT-2 + synthetic blocks.
+#   python train_lm.py --config configs/smoke_lm.yaml
+model: quantum_adapter_lm
+random_backbone:
+  model_type: gpt2
+  n_embd: 64
+  n_layer: 2
+  n_head: 2
+  vocab_size: 100
+  bos_token_id: 0
+  eos_token_id: 0
+synthetic:
+  n_eval: 8
+  vocab_size: 100
+block_size: 32
+n_train: 16
+n_val: 8
+circuit: qufex_circuit
+n_qubits: 4
+n_layers: 2
+device: torch
+gate_init: 0.0
+steps: 30
+eval_every: 10
+batch_size: 4
+lr: 0.003
+mixer_lr: 0.03

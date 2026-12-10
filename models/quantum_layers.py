@@ -235,6 +235,22 @@ def build_mixer(config):
     return MIXERS[kind](config)
 
 
+def mixer_penalty(mixer, config):
+    """Explicit regulariser for one mixer (None = nothing): ``mixer_l2`` * sum of
+    squared mixer weights (the same knob for every mixer kind), plus the mixer's
+    own ``penalty()`` (e.g. the Fourier spectral penalty)."""
+    terms = []
+    lam = float(config.get("mixer_l2", 0.0) or 0.0)
+    if lam:
+        params = [p for p in mixer.parameters() if p.requires_grad]
+        if params:
+            terms.append(lam * sum((p ** 2).sum() for p in params))
+    own = mixer.penalty() if hasattr(mixer, "penalty") else None
+    if own is not None:
+        terms.append(own)
+    return sum(terms) if terms else None
+
+
 # ---------------------------------------------------------------------------
 # Compression / expansion around a mixer
 # ---------------------------------------------------------------------------
@@ -254,6 +270,26 @@ class Compressor(nn.Module):
 
     def forward(self, x):
         return to_angles(self.net(x))
+
+
+class BottleneckAdapter(nn.Module):
+    """Standard (Houlsby-style) residual adapter D -> D//4 -> D, zero-gated.
+
+    The usual classical choice for parameter-efficient LM adaptation, with about
+    the same parameter count as the compress/expand path of QuantumBottleneck
+    but no squeeze to n_qubits. It plays the role logistic regression plays for
+    the classification heads: the baseline a practitioner would actually use.
+    """
+
+    def __init__(self, d_model, config):
+        super().__init__()
+        mid = max(d_model // 4, 1)
+        self.net = nn.Sequential(nn.LayerNorm(d_model), nn.Linear(d_model, mid), nn.GELU(),
+                                 nn.Linear(mid, d_model))
+        self.gate = nn.Parameter(torch.full((d_model,), float(config.get("gate_init", 0.0))))
+
+    def forward(self, x):
+        return x + self.gate * self.net(x)
 
 
 class QuantumBottleneck(nn.Module):

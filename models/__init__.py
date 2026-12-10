@@ -26,6 +26,23 @@ CLASSIFIER_REGISTRY = {
     # Same frequencies with no cross-qubit terms
     "fourier_sep_head": _with(CompressedHeadClassifier, mixer="fourier", fourier_mode="separable"),
     "compress_only_head": _with(CompressedHeadClassifier, mixer="identity"),  # ablation
+    # RQ2: is a low-data quantum advantage just regularisation / few parameters?
+    # Same function class as fourier_head, but regularised or parameter-limited.
+    "fourier_l2_head": _with(CompressedHeadClassifier, mixer="fourier", fourier_mode="tensor", mixer_l2=1e-3),
+    "fourier_spectral_head": _with(CompressedHeadClassifier, mixer="fourier", fourier_mode="tensor",
+                                   fourier_spectral=1e-3),
+    "fourier_lowrank_head": _with(CompressedHeadClassifier, mixer="fourier", fourier_mode="lowrank",
+                                  fourier_rank=2),
+    # CP-factorised Fourier model with about as many parameters as the circuit
+    "fourier_cp_head": _with(CompressedHeadClassifier, mixer="fourier", fourier_mode="cp", fourier_rank="match"),
+}
+
+# Classical baselines used in the industry papers (IonQ: logistic regression, SVC),
+# fitted with scikit-learn on the full frozen embedding; C is chosen on the
+# validation split. Not nn.Modules: train_classifier.run_sklearn handles them.
+SKLEARN_MODELS = {
+    "logreg_sk": "logistic regression on the full embedding",
+    "svc_rbf_sk": "RBF-kernel SVC on the full embedding",
 }
 
 # Causal LM (frozen decoder + per-token residual adapters)
@@ -42,6 +59,8 @@ MODEL_REGISTRY = {**CLASSIFIER_REGISTRY, **LM_REGISTRY}
 
 def get_model(config):
     name = config["model"]
+    if name in SKLEARN_MODELS:
+        raise ValueError(f"'{name}' is a scikit-learn baseline: use train_classifier.run")
     if name not in MODEL_REGISTRY:
         raise ValueError(f"Unknown model '{name}'. Available: {list(MODEL_REGISTRY)}")
     if name in CLASSIFIER_REGISTRY:

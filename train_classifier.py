@@ -27,7 +27,7 @@ from torch import nn
 from torch.utils.data import DataLoader, TensorDataset
 
 from data import load_classification
-from models import count_parameters, get_model
+from models import SKLEARN_MODELS, count_parameters, get_model
 from utils import cli, mixer_lr, param_groups, pick_device, save_json, set_seed
 
 
@@ -79,7 +79,62 @@ def _head_state(model):
     return {k: v.detach().cpu().clone() for k, v in model.state_dict().items() if not k.startswith("backbone.")}
 
 
+def run_sklearn(config):
+    """IonQ-style classical baselines: scikit-learn on the full frozen embedding.
+    C is chosen on the validation split (``sk_C_grid``); without one, ``sk_C``."""
+    import numpy as np
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.svm import SVC
+
+    set_seed(config.get("seed", 0))
+    device = pick_device(config)
+    tokenizer = None
+    if not config.get("synthetic"):
+        from models.backbone import load_tokenizer
+        tokenizer = load_tokenizer(config)
+    data = load_classification(config, tokenizer)
+    encoder = get_model({**config, "model": "linear_head", "n_classes": data["n_classes"]}).to(device)
+    feats = get_features(encoder, data, config, device)
+    splits = [k for k in ("train", "eval", "val") if k in data]
+    X = {k: feats[k].float().numpy() for k in splits}
+    Y = {k: data[k][2].numpy() for k in splits}
+
+    def make(C):
+        if config["model"] == "logreg_sk":  # scikit-learn >= 1.10 takes alpha = 1/C
+            try:
+                return LogisticRegression(alpha=1.0 / C, max_iter=5000)
+            except TypeError:
+                return LogisticRegression(C=C, max_iter=5000)
+        return SVC(C=C, kernel="rbf", gamma="scale")
+
+    grid = config.get("sk_C_grid", [0.01, 0.1, 1.0, 10.0, 100.0]) if "val" in splits else [config.get("sk_C", 1.0)]
+    t0, history, chosen = time.time(), [], None
+    for C in grid:
+        clf = make(C).fit(X["train"], Y["train"])
+        m = {"C": C, **{f"{k}_acc": float((clf.predict(X[k]) == Y[k]).mean()) for k in splits}}
+        history.append(m)
+        if chosen is None or ("val" in splits and m["val_acc"] > chosen[0]["val_acc"]):
+            chosen = (m, clf)
+    m, clf = chosen
+    n_params = clf.coef_.size + clf.intercept_.size if hasattr(clf, "coef_") else int(clf.dual_coef_.size) + 1
+    sel = {"step": 0, "C": m["C"], "eval_acc": m["eval_acc"], "train_acc": m["train_acc"],
+           "val_acc": m.get("val_acc"), "val_loss": 0.0} if "val" in splits else None
+    result = {"config": config, "params": {"trainable": int(n_params), "quantum": 0, "classical": int(n_params),
+                                           "mixer": 0},
+              "best": {"acc": max(h["eval_acc"] for h in history), "step": 0},
+              "final": {**m, "eval_loss": float("nan")}, "selected": sel, "history": history,
+              "train_seconds": round(time.time() - t0, 2)}
+    if config.get("output_dir"):
+        stem = f"{config.get('run_name', config['model'])}_n{config.get('n_train')}_s{config.get('seed', 0)}"
+        save_json(result, os.path.join(config["output_dir"], stem + ".json"))
+    if config.get("verbose", True):
+        print(f"[{config['model']}] C={m['C']}  train_acc {m['train_acc']:.3f}  eval_acc {m['eval_acc']:.3f}")
+    return result
+
+
 def run(config):
+    if config.get("model") in SKLEARN_MODELS:
+        return run_sklearn(config)
     set_seed(config.get("seed", 0))
     device = pick_device(config)
 
@@ -123,6 +178,9 @@ def run(config):
             model.backbone.eval()
         for *xs, y in train_loader:
             loss = nn.functional.cross_entropy(fn(*[x.to(device) for x in xs]), y.to(device))
+            reg = model.penalty() if hasattr(model, "penalty") else None
+            if reg is not None:
+                loss = loss + reg
             opt.zero_grad()
             loss.backward()
             opt.step()
@@ -138,7 +196,7 @@ def run(config):
                 best = {"acc": metrics["eval_acc"], "step": step}
             if "val" in splits and (selected is None or metrics["val_acc"] >= selected["val_acc"]):
                 selected = {"step": step, "val_acc": metrics["val_acc"], "val_loss": metrics["val_loss"],
-                            "eval_acc": metrics["eval_acc"]}
+                            "eval_acc": metrics["eval_acc"], "train_acc": metrics["train_acc"]}
                 selected_state = _head_state(model)
             if config.get("verbose", True):
                 v = f"  val_acc {metrics['val_acc']:.3f}" if "val" in splits else ""

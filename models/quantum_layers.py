@@ -104,18 +104,31 @@ class FourierMixer(nn.Module):
     """Classical trigonometric-polynomial model of the angles.
 
     A circuit that encodes each input with K rotations outputs a Fourier series
-    with frequencies in {-K..K} per input. This mixer fits that series directly:
+    with frequencies in {-K..K} per input. This mixer fits that series directly.
+    Per qubit the basis is b_i(a) = [1, cos(k a_i), sin(k a_i)]_{k=1..K}.
 
-    ``fourier_mode: tensor``     all products over qubits of {1, cos(k a), sin(k a)},
-                                 (2K+1)^n features. This is exactly the function
-                                 class the circuit can express, with no quantum
-                                 constraint on the coefficients.
-    ``fourier_mode: separable``  {cos(k a_i), sin(k a_i)} per qubit, no cross terms.
-                                 This is what a model without interactions can do.
+    ``fourier_mode``:
+      tensor     all products over qubits of b_i, (2K+1)^n features, then Linear.
+                 Exactly the function class the circuit can express, with free
+                 coefficients. If quantum beats this, the gain is inductive bias
+                 or regularisation, not expressivity.
+      separable  per-qubit terms only (no cross-qubit products).
+      lowrank    tensor features -> Linear(F, r) -> Linear(r, n): coefficient
+                 matrix of rank <= r (``fourier_rank``).
+      cp         CP-factorised coefficients: out_j = sum_r C_jr prod_i <u_ri, b_i(a_i)>.
+                 Same function class as ``tensor`` when the rank is large, but
+                 with n*(2K+1)*R + n*R parameters; ``fourier_rank: match`` picks
+                 R so the count is close to the circuit's. This is the
+                 parameter-matched classical surrogate for the few-parameters
+                 (Caro-bound) explanation of a low-data advantage.
 
-    If quantum beats ``tensor``, the gain comes from the circuit's constraints
-    (inductive bias or regularisation), not its expressivity. If ``separable``
-    matches quantum, the cross-qubit interactions are not being used.
+    Regularisers, added to the loss via ``penalty()`` (tune them with --tune):
+      mixer_l2            lambda * ||W||^2 over all mixer weights (set on the head)
+      fourier_spectral    lambda * sum_f deg(f)^p * ||W_f||^2, deg = total frequency
+                          sum_i |k_i| of feature f (tensor/lowrank/separable),
+                          p = ``fourier_spectral_power`` (default 2). Pushes the
+                          model to low-order, low-frequency functions, which is the
+                          simplicity bias a shallow circuit is argued to have.
     """
 
     MAX_TENSOR_FEATURES = 20000
@@ -123,32 +136,77 @@ class FourierMixer(nn.Module):
     def __init__(self, config):
         super().__init__()
         from circuits import max_frequency
-        self.n = config.get("n_qubits", 8)
-        self.K = config.get("fourier_degree") or max_frequency(config)
+        self.n = n = config.get("n_qubits", 8)
+        self.K = K = config.get("fourier_degree") or max_frequency(config)
         self.mode = config.get("fourier_mode", "tensor")
-        if self.mode == "tensor":
-            n_feat = (2 * self.K + 1) ** self.n
+        self.spectral = float(config.get("fourier_spectral", 0.0) or 0.0)
+        self.spectral_power = config.get("fourier_spectral_power", 2)
+        self.register_buffer("k", torch.arange(1, K + 1, dtype=torch.float32))
+        per_qubit_deg = torch.cat([torch.zeros(1), self.k, self.k])            # [2K+1]
+
+        if self.mode in ("tensor", "lowrank"):
+            n_feat = (2 * K + 1) ** n
             if n_feat > self.MAX_TENSOR_FEATURES:
                 raise ValueError(f"tensor Fourier basis has {n_feat} features; "
-                                 f"use fourier_mode=separable or fewer qubits")
+                                 f"use fourier_mode=separable/cp or fewer qubits")
+            deg = per_qubit_deg
+            for _ in range(1, n):                                              # same order as forward
+                deg = (deg.unsqueeze(-1) + per_qubit_deg.unsqueeze(0)).flatten()
+            self.register_buffer("degree", deg)
+            if self.mode == "tensor":
+                self.lin = nn.Linear(n_feat, n)
+            else:
+                r = int(config.get("fourier_rank", 4))
+                self.proj = nn.Linear(n_feat, r, bias=False)
+                self.lin = nn.Linear(r, n)
+        elif self.mode == "separable":
+            self.register_buffer("degree", torch.cat([self.k, self.k]).repeat(n))  # matches flatten order
+            self.lin = nn.Linear(2 * K * n, n)
+        elif self.mode == "cp":
+            r = config.get("fourier_rank", "match")
+            if r == "match":
+                target = circuit_param_count(config)
+                r = max(1, round(target / (n * (2 * K + 1) + n)))
+            self.rank = int(r)
+            u = torch.randn(self.rank, n, 2 * K + 1) * 0.1
+            u[..., 0] += 1.0                                                   # factors start near 1
+            self.u = nn.Parameter(u)
+            self.lin = nn.Linear(self.rank, n, bias=False)
         else:
-            n_feat = 2 * self.K * self.n
-        self.lin = nn.Linear(n_feat, self.n)
-        self.register_buffer("k", torch.arange(1, self.K + 1, dtype=torch.float32))
+            raise ValueError(f"unknown fourier_mode '{self.mode}'")
 
     def _per_qubit(self, angles):
         ka = angles.unsqueeze(-1) * self.k                  # [N, n, K]
         return torch.cos(ka), torch.sin(ka)
 
-    def forward(self, angles):
+    def _basis(self, angles):
         cos, sin = self._per_qubit(angles)
-        if self.mode != "tensor":
-            return self.lin(torch.cat([cos, sin], dim=-1).flatten(1))
-        basis = torch.cat([torch.ones_like(cos[..., :1]), cos, sin], dim=-1)  # [N, n, 2K+1]
+        return torch.cat([torch.ones_like(cos[..., :1]), cos, sin], dim=-1)   # [N, n, 2K+1]
+
+    def tensor_features(self, angles):
+        basis = self._basis(angles)
         feats = basis[:, 0]
         for q in range(1, self.n):                           # running outer product
             feats = (feats.unsqueeze(-1) * basis[:, q].unsqueeze(1)).flatten(1)
+        return feats
+
+    def forward(self, angles):
+        if self.mode == "separable":
+            cos, sin = self._per_qubit(angles)
+            return self.lin(torch.cat([cos, sin], dim=-1).flatten(1))
+        if self.mode == "cp":
+            factors = torch.einsum("nqb,rqb->nrq", self._basis(angles), self.u)  # [N, R, n]
+            return self.lin(factors.prod(-1))
+        feats = self.tensor_features(angles)
+        if self.mode == "lowrank":
+            return self.lin(self.proj(feats))
         return self.lin(feats)
+
+    def penalty(self):
+        if not self.spectral or self.mode == "cp":
+            return None
+        w = self.lin.weight if self.mode in ("tensor", "separable") else self.proj.weight  # [out, F]
+        return self.spectral * ((self.degree ** self.spectral_power) * (w ** 2).sum(0)).sum()
 
 
 class IdentityMixer(nn.Module):

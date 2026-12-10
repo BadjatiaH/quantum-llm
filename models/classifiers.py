@@ -40,6 +40,23 @@ class _FrozenEncoderClassifier(nn.Module):
     def head(self, features):
         raise NotImplementedError
 
+    def penalty(self):
+        """Explicit regulariser added to the training loss (None = nothing).
+
+        ``mixer_l2``: lambda * sum of squared mixer weights (coupled L2, applied to
+        whichever mixer the head has, so it is the same knob for every model);
+        plus the mixer's own ``penalty()`` (e.g. the Fourier spectral penalty)."""
+        mixer = getattr(self, "mixer", None)
+        if mixer is None:
+            return None
+        terms = []
+        lam = float(self.config.get("mixer_l2", 0.0) or 0.0)
+        if lam:
+            terms.append(lam * sum((p ** 2).sum() for p in mixer.parameters() if p.requires_grad))
+        if hasattr(mixer, "penalty") and mixer.penalty() is not None:
+            terms.append(mixer.penalty())
+        return sum(terms) if terms else None
+
     def forward(self, input_ids, attention_mask):
         return self.head(self.encode(input_ids, attention_mask))
 

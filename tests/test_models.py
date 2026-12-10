@@ -214,3 +214,80 @@ def test_tuned_sweep_selects_on_val(tmp_path):
     subprocess.run([sys.executable, "scripts/summarize.py", str(out), "--out", str(tmp_path / "s")],
                    cwd=root, env=env, check=True, capture_output=True)
     assert "best classical" in (tmp_path / "s.md").read_text()
+
+
+# ---------------------------------------------------------------------------
+# RQ1 / RQ2 additions: regularised and parameter-matched surrogates, sklearn
+# baselines, Holm correction, Fourier surrogate of a trained circuit
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize("mode", ["tensor", "separable", "lowrank", "cp"])
+def test_fourier_modes_forward(mode):
+    from models.quantum_layers import FourierMixer
+    m = FourierMixer({"circuit": "reupload_circuit", "n_qubits": 3, "n_layers": 2, "fourier_mode": mode,
+                      "fourier_rank": 2, "fourier_spectral": 0.1})
+    out = m((torch.rand(5, 3) * 2 - 1) * torch.pi)
+    assert out.shape == (5, 3)
+    loss = out.sum() + (m.penalty() if m.penalty() is not None else 0)
+    loss.backward()
+
+
+def test_spectral_degree_matches_features():
+    """degree[f] must be the total frequency of tensor feature f (checked on single-angle probes)."""
+    from models.quantum_layers import FourierMixer
+    m = FourierMixer({"circuit": "reupload_circuit", "n_qubits": 3, "n_layers": 2, "fourier_mode": "tensor"})
+    assert m.degree.shape[0] == 5 ** 3 and m.degree[0] == 0 and m.degree.max() == 3 * 2
+    # a feature's frequency in qubit q shows up when only angle q varies: compare to its degree
+    t = torch.linspace(-torch.pi, torch.pi, 257)[:-1]
+    total = torch.zeros(125)
+    for q in range(3):
+        a = torch.full((256, 3), 0.7)
+        a[:, q] = t
+        spec = torch.fft.rfft(m.tensor_features(a), dim=0).abs()
+        total += (spec > 1e-6 * spec.max()).float().mul(torch.arange(spec.shape[0]).unsqueeze(1)).amax(0)
+    assert torch.equal(total, m.degree)
+
+
+def test_cp_match_has_circuit_param_count():
+    from models.quantum_layers import FourierMixer, circuit_param_count
+    cfg = {"circuit": "qufex_circuit", "n_qubits": 8, "n_layers": 2, "fourier_mode": "cp", "fourier_rank": "match"}
+    m = FourierMixer(cfg)
+    assert sum(p.numel() for p in m.parameters()) == circuit_param_count(cfg) == 32
+
+
+def test_penalties_reach_the_loss():
+    model = get_model({"model": "fourier_l2_head", "random_backbone": ENC, "n_qubits": 4, "n_layers": 1})
+    assert model.penalty() is not None and model.penalty() > 0
+    assert get_model({"model": "fourier_head", "random_backbone": ENC, "n_qubits": 4}).penalty() is None
+    assert get_model({"model": "linear_head", "random_backbone": ENC}).penalty() is None
+
+
+@pytest.mark.parametrize("name", ["logreg_sk", "svc_rbf_sk"])
+def test_sklearn_baselines(name):
+    from train_classifier import run
+    from utils import load_config
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    res = run(load_config(os.path.join(root, "configs/smoke_test.yaml"),
+                          [f"model={name}", "n_val=32", "verbose=false"]))
+    assert res["selected"]["C"] in [0.01, 0.1, 1.0, 10.0, 100.0]
+    assert res["params"]["mixer"] == 0 and 0 <= res["selected"]["eval_acc"] <= 1
+
+
+def test_holm():
+    from scripts.summarize import holm
+    assert holm([0.01, 0.04, 0.03]) == pytest.approx([0.03, 0.06, 0.06])
+
+
+def test_fourier_surrogate_reproduces_trained_circuit(tmp_path):
+    import json
+    import subprocess
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    env = {**os.environ, "PYTHONPATH": root}
+    runs = tmp_path / "runs"
+    subprocess.run([sys.executable, "scripts/low_data_sweep.py", "--config", "configs/smoke_test.yaml",
+                    "--set", "steps=20", "device=torch", f"output_dir={runs}", "--models", "quantum_head",
+                    "--n-train", "32", "--seeds", "0", "--out", str(tmp_path / "s.csv")],
+                   cwd=root, env=env, check=True, capture_output=True)
+    subprocess.run([sys.executable, "scripts/diagnose.py", "run", str(runs / "quantum_head_n32_s0.json"),
+                    "--out", str(tmp_path / "d.json")], cwd=root, env=env, check=True, capture_output=True)
+    sur = json.load(open(tmp_path / "d.json"))[0]["fourier_surrogate"]
+    assert sur["oracle"]["r2_mean"] > 0.999 and sur["oracle"]["agreement_with_quantum"] > 0.99

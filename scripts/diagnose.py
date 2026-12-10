@@ -16,6 +16,15 @@
                            variance that comes from cross-qubit terms. ~0 means
                            the trained circuit is effectively a product of
                            single-qubit functions, so entanglement isn't being used.
+   - Fourier surrogate     a classical model in the circuit's exact Fourier basis,
+                           fitted to the *trained* circuit's outputs, dropped into
+                           the head in its place (Schreiber et al. 2023 style):
+                             oracle: fitted on 1.25x(#features) random angles queried
+                                     from the circuit -> is the trained model
+                                     classically reproducible at all?
+                             data:   fitted on the training-set angles only ->
+                                     can it be reproduced from the data we had?
+                           Reports R^2 vs the circuit and eval accuracy/agreement.
 
 2. Trainability scan (no training needed):
 
@@ -122,6 +131,8 @@ def analyze_run(json_path, max_points=2000):
         contrib = contrib / contrib.sum().clamp(min=1e-12)
 
     r2_sep = separable_r2(angles, outs, max_frequency(config))
+    surrogate = fourier_surrogate(model, config, feats, get_features(model, data, config, device)["train"],
+                                  data["eval"][2][:max_points], device)
     report = {
         "run": json_path,
         "eval_acc": (result.get("selected") or result["final"])["eval_acc"],
@@ -135,8 +146,42 @@ def analyze_run(json_path, max_points=2000):
         "meyer_wallach_random_weights": {"mean": float(q_random.mean()), "std": float(q_random.std())},
         "separable_r2_per_qubit": [round(float(x), 4) for x in r2_sep],
         "interaction_share": round(float(1 - np.mean(r2_sep)), 4),
+        "fourier_surrogate": surrogate,
     }
     return report
+
+
+@torch.no_grad()
+def fourier_surrogate(model, config, eval_feats, train_feats, eval_labels, device, seed=0):
+    """Replace the trained circuit with a least-squares fit in its exact Fourier
+    basis; report fit quality and the head's eval accuracy with the surrogate."""
+    from models.quantum_layers import FourierMixer
+    try:
+        basis = FourierMixer({**config, "fourier_mode": "tensor"})
+    except ValueError as e:  # basis too large for this many qubits
+        return {"skipped": str(e)}
+    n = config.get("n_qubits", 8)
+    phi = lambda a: basis.tensor_features(a.cpu().float()).double()      # noqa: E731
+    circuit = lambda a: model.mixer(a.to(device)).double().cpu()         # noqa: E731
+    a_eval = model.compress(eval_feats.to(device)).cpu()
+    y_eval = circuit(a_eval)
+    q_pred = model.fc(y_eval.to(device).float()).argmax(-1).cpu()
+    g = torch.Generator().manual_seed(seed)
+    n_feat = phi(a_eval[:1]).shape[1]
+    fits = {"oracle": (torch.rand(int(1.25 * n_feat), n, generator=g) * 2 - 1) * torch.pi,
+            "data": model.compress(train_feats.to(device)).cpu()}
+    out = {"n_features": n_feat}
+    for name, a_fit in fits.items():
+        A = phi(a_fit)  # min-norm least squares; gelsy (QR) is much faster than SVD here
+        coef = torch.linalg.lstsq(A, circuit(a_fit), driver="gelsy" if len(A) > A.shape[1] else "gelsd").solution
+        y_hat = phi(a_eval) @ coef
+        r2 = 1 - ((y_hat - y_eval) ** 2).sum(0) / ((y_eval - y_eval.mean(0)) ** 2).sum(0).clamp(min=1e-12)
+        pred = model.fc(y_hat.to(device).float()).argmax(-1).cpu()
+        out[name] = {"fit_points": len(a_fit), "r2_mean": round(float(r2.mean()), 4),
+                     "eval_acc": round(float((pred == eval_labels).float().mean()), 4),
+                     "agreement_with_quantum": round(float((pred == q_pred).float().mean()), 4)}
+    out["quantum_eval_acc"] = round(float((q_pred == eval_labels).float().mean()), 4)
+    return out
 
 
 # ---------------------------------------------------------------------------

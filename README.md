@@ -38,6 +38,11 @@ model (`tests/test_zero_gate_is_identity`), and generation keeps working through
 | `mlp_matched_head` | MLP sized to the circuit's parameter count | parameter-matched stand-in |
 | `linear_mixer_head` | compress → cos(Linear) → Linear | classical stand-in |
 | `compress_only_head` | compress → cos → Linear | is it the circuit or the compression? |
+| `logreg_sk`, `svc_rbf_sk` | scikit-learn on the full embedding, C chosen on validation | the baselines IonQ reports against |
+| `fourier_l2_head` | `fourier_head` + L2 on its coefficients (`mixer_l2`) | RQ2: is the gain just regularisation? |
+| `fourier_spectral_head` | `fourier_head` + penalty ∝ total frequency² (`fourier_spectral`) | RQ2: a simplicity bias toward low-order terms |
+| `fourier_lowrank_head` | rank-r coefficient matrix (`fourier_rank`) | RQ2: low-rank head |
+| `fourier_cp_head` | CP-factorised Fourier model, `fourier_rank: match` = same parameter count as the circuit (32) | RQ2: is it just having few parameters? |
 | `quantum_adapter_lm`, `quantum_noent_adapter_lm`, `mlp_adapter_lm`, `fourier_sep_adapter_lm`, `compress_only_adapter_lm` | same idea, per token inside the LM | |
 
 Every quantum model swaps only the `mixer`, so a comparison isolates the circuit.
@@ -97,7 +102,58 @@ Train in simulation, then load the weights and evaluate with `ionq.qpu` (inferen
 only). The LM adapter needs B·T circuits per step, so on hardware it is
 evaluation-only in practice.
 
-## Proof of concept: how big is the advantage, and why?
+## Research questions
+
+The repo is built to answer two open questions about quantum heads on frozen LLMs.
+
+**RQ1: does a quantum head beat a classical model with exactly the same function class,
+on text, with little data?** To our knowledge, industry results compare quantum heads with logistic
+regression and SVCs (IonQ). Controls against an exact Fourier surrogate exist for images
+only, and Multiverse explicitly ran no Fourier surrogate. Here every quantum head is
+compared, paired by seed and with tuned hyperparameters, against:
+`logreg_sk` / `svc_rbf_sk` (the industry baselines), `fourier_head` (free coefficients on
+every Fourier term the circuit can produce, the exact-function-class surrogate),
+`fourier_sep_head`, parameter-matched MLPs and the `compress_only_head` ablation. After
+training, `diagnose.py` fits a Fourier surrogate to each *trained* circuit and drops it
+into the head: does a classical model reproduce the trained quantum model, both from
+oracle queries and from the training points alone? Either outcome is reportable: a
+quantum − `fourier_head` gain would be a real inductive-bias result; a null result puts
+the industry claims in context.
+
+**RQ2: if a quantum head wins at low data, is that just regularisation or few
+parameters?** Caro et al. (2022) bound a circuit's generalisation gap by about
+sqrt(T log T / N) for T trainable gates, so a 32-parameter circuit *should* overfit
+less than a 52k-coefficient `fourier_head`. To separate "quantum" from "small /
+regularised", the same function class is given the same advantages classically:
+L2 (`fourier_l2_head`), a spectral penalty favouring low-order terms
+(`fourier_spectral_head`), a low-rank head (`fourier_lowrank_head`), and a CP-factorised
+Fourier model with as many parameters as the circuit (`fourier_cp_head`). Each one's
+strength or rank is tuned on validation. The summary reports the generalisation gap per model, the Caro
+scale for each quantum model, the correlation between parameter count and gap, and
+quantum − best regularised surrogate.
+
+| outcome | reading |
+|---|---|
+| quantum > `fourier_head`, but ≈ best RQ2 surrogate | low-data advantage = regularisation / few parameters, reproducible classically (RQ2 answers RQ1's gain) |
+| quantum > best RQ2 surrogate as well | an inductive bias that neither L2, spectral, low-rank nor parameter-matching explains: the interesting case; check `quantum_noent_head` and `interaction_share` next |
+| quantum ≈ `fourier_head` ≈ `logreg_sk` | null result for RQ1: no gain beyond what classical heads already give |
+| quantum < `logreg_sk` while quantum > `linear_head` | industry-style comparisons can depend on baseline tuning; report both |
+| surrogate (data) reproduces the head (R² ≈ 1, agreement ≈ 1) | the trained quantum model is classically recoverable from the same samples |
+| ρ(log params, gap) > 0 and the quantum gap tracks the Caro scale (T doubled with `n_layers=4`) | parameter count explains generalisation, consistent with Caro |
+
+| stage | answers | output |
+|---|---|---|
+| 2 | RQ1 headline (10 seeds × 6 sizes, tuned) | `results/main.md` sections *Headline* and *RQ1* |
+| 3 | which circuit features matter | `results/mechanism.md` |
+| 4 | is the trained circuit classically reproducible / using entanglement | `results/diagnostics.json` (`fourier_surrogate`, `interaction_share`) |
+| 5 | RQ2 (pooled with stage 2) | `results/rq2.md` sections *RQ2* and *Generalisation gap*, `results/rq2_gengap.png` |
+
+Hypothesis tests are paired over seeds (same training subset); the headline/RQ tables
+Holm-correct over every (quantum model × n) cell, and the opponent ("best classical",
+"best regularised") is chosen on **validation** accuracy so the eval split is used for
+nothing but the final number.
+
+## Proof of concept: running the study
 
 `scripts/run_poc.sh` runs the whole study in stages (config: `configs/poc_sst2.yaml`).
 It fits a 4 GB laptop GPU such as an RTX 2050: MiniLM embeddings are computed once
@@ -109,9 +165,11 @@ simulator runs the same circuit definitions, matches PennyLane to 1e-10
 ```bash
 bash scripts/run_poc.sh 0   # timing: one run of each head at n=1024 (multiply out to plan)
 bash scripts/run_poc.sh 1   # pilot, 1 seed, no tuning: checks everything works (minutes)
-bash scripts/run_poc.sh 2   # main sweep, 5 seeds × 6 data sizes, tuned LRs (hours; resumable)
+bash scripts/run_poc.sh 2   # RQ1: 10 seeds × 6 sizes, tuned (hours; resumable)
 bash scripts/run_poc.sh 3   # mechanism: depth, circuit, entanglement, width, init variants
-bash scripts/run_poc.sh 4   # diagnostics on saved runs + trainability scan
+bash scripts/run_poc.sh 4   # diagnostics + Fourier surrogate of trained circuits + trainability
+bash scripts/run_poc.sh 5   # RQ2: regularised / parameter-matched surrogates (after stage 2)
+SEEDS="0 1 2" bash scripts/run_poc.sh 2   # quicker first pass
 ```
 
 #### Protocol (what keeps the comparison fair)
@@ -164,6 +222,10 @@ trial, so you can see how sensitive each model is to its learning rate.
   entanglement with ~0 interaction share means the readout cannot see the entanglement.
 - **angle saturation**, **per-qubit output std** and **qubit contribution**: dead or
   saturated qubits waste capacity.
+- **Fourier surrogate**: the trained circuit replaced by a least-squares fit in its exact
+  Fourier basis, fitted on oracle queries (1.25× #features random angles) and on the
+  training points only. R², eval accuracy and agreement with the quantum head's predictions.
+  About 30 s at 8 qubits (6561 features); skipped above 20k features.
 - **trainability scan**: gradient variance vs. qubits and layers (barren plateaus).
 
 > Already found while building this: with QuFeX at **1 layer** the CZ ring sits

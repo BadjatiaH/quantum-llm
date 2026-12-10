@@ -5,6 +5,7 @@ datasets>=2.20
 pyyaml
 numpy
 scipy
+scikit-learn
 matplotlib
 pytest
 # optional: pennylane-lightning (faster sim), pennylane-ionq (IonQ devices)

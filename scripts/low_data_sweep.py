@@ -32,6 +32,7 @@ import yaml
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from models import SKLEARN_MODELS  # noqa: E402
 from train_classifier import run  # noqa: E402
 from utils import load_config  # noqa: E402
 
@@ -113,17 +114,23 @@ def main():
     p.add_argument("--resume", action="store_true", help="skip rows already in --out")
     p.add_argument("--tune", nargs="*", default=[], metavar="KEY=V1,V2",
                    help="hyperparameter grid, selected per run on the validation split")
+    p.add_argument("--tune-model", nargs="*", default=[], metavar="MODEL:KEY=V1,V2",
+                   help="extra grid axes for one model name only, e.g. fourier_l2_head:mixer_l2=1e-4,1e-2")
     args = p.parse_args()
 
     base = load_config(args.config, args.set)
     base["verbose"] = False
     grid = parse_tune(args.tune)
-    if grid and not base.get("n_val"):
+    model_grid = {}
+    for item in args.tune_model:
+        m, _, kv = item.partition(":")
+        model_grid.setdefault(m, {}).update(parse_tune([kv]))
+    if (grid or model_grid) and not base.get("n_val"):
         raise SystemExit("--tune needs a validation split: set n_val in the config")
     os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
     fields = ["label", "model", "circuit", "n_qubits", "n_layers", "entangle", "n_train", "seed",
               "trainable", "quantum", "mixer", "hp", "sel_acc", "val_acc", "sel_step", "final_acc",
-              "best_acc", "final_train_acc", "train_seconds"]
+              "best_acc", "sel_train_acc", "final_train_acc", "train_seconds"]
     trials_path = os.path.splitext(args.out)[0] + ".trials.csv"
     trials_f = open(trials_path, "a" if args.resume and os.path.exists(trials_path) else "w", newline="")
     trials = csv.DictWriter(trials_f, fieldnames=["label", "n_train", "seed", "hp", "val_acc", "sel_acc",
@@ -149,12 +156,13 @@ def main():
                     name, overrides = parse_spec(spec)
                     cfg = copy.deepcopy(base) | overrides | {"model": name, "n_train": n, "seed": seed,
                                                              "run_name": safe_label(spec)}
-                    if grid:
-                        res = run_tuned(cfg, grid, trials, spec)
+                    g = {**grid, **model_grid.get(name, {})}
+                    if g and name not in SKLEARN_MODELS:  # sklearn models tune C on val themselves
+                        res = run_tuned(cfg, g, trials, spec)
                         trials_f.flush()
                     else:
                         res = run(cfg)
-                        res["hp"] = ""
+                        res["hp"] = f"C={res['selected']['C']}" if name in SKLEARN_MODELS and res["selected"] else ""
                     cfg = res["config"]  # includes registry defaults
                     sel = res["selected"] or {}
                     quantum = res["params"]["quantum"] > 0
@@ -168,6 +176,7 @@ def main():
                            "sel_acc": sel.get("eval_acc", res["final"]["eval_acc"]),
                            "val_acc": sel.get("val_acc", ""), "sel_step": sel.get("step", ""),
                            "final_acc": res["final"]["eval_acc"], "best_acc": res["best"]["acc"],
+                           "sel_train_acc": sel.get("train_acc", res["final"]["train_acc"]),
                            "final_train_acc": res["final"]["train_acc"],
                            "train_seconds": res["train_seconds"]}
                     writer.writerow(row)

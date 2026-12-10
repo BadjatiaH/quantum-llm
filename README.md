@@ -31,10 +31,14 @@ model (`tests/test_zero_gate_is_identity`), and generation keeps working through
 |---|---|---|
 | `linear_head` | Linear(D → classes) | standard baseline |
 | `quantum_head` | compress → **circuit** → Linear | the hybrid |
-| `mlp_head` | compress → small MLP → Linear | classical stand-in for the circuit |
-| `linear_mixer_head` | compress → cos(Linear) → Linear | classical stand-in, closest in size |
-| `compress_only_head` | compress → cos → Linear | ablation: is it the circuit or the compression? |
-| `quantum_adapter_lm` / `mlp_adapter_lm` / `compress_only_adapter_lm` | same idea, per token inside the LM | |
+| `quantum_noent_head` | same circuit, all two-qubit gates removed | is entanglement doing anything? |
+| `fourier_head` | compress → **all** Fourier terms the circuit can produce → Linear | same function class, no quantum constraint |
+| `fourier_sep_head` | compress → per-qubit Fourier terms only → Linear | same frequencies, no cross-qubit terms |
+| `mlp_head` | compress → small MLP → Linear | generic classical stand-in |
+| `mlp_matched_head` | MLP sized to the circuit's parameter count | parameter-matched stand-in |
+| `linear_mixer_head` | compress → cos(Linear) → Linear | classical stand-in |
+| `compress_only_head` | compress → cos → Linear | is it the circuit or the compression? |
+| `quantum_adapter_lm`, `quantum_noent_adapter_lm`, `mlp_adapter_lm`, `fourier_sep_adapter_lm`, `compress_only_adapter_lm` | same idea, per token inside the LM | |
 
 Every quantum model swaps only the `mixer`, so a comparison isolates the circuit.
 `count_parameters` reports quantum vs. classical trainable params; report both.
@@ -93,6 +97,52 @@ Train in simulation, then load the weights and evaluate with `ionq.qpu` (inferen
 only). The LM adapter needs B·T circuits per step, so on hardware it is
 evaluation-only in practice.
 
+## Proof of concept: how big is the advantage, and why?
+
+`scripts/run_poc.sh` runs the whole study in four stages (config: `configs/poc_sst2.yaml`).
+It fits a 4 GB laptop GPU such as an RTX 2050: the GPU only computes the MiniLM
+embeddings once, and the 8-qubit circuits simulate quickly on the CPU.
+
+```bash
+bash scripts/run_poc.sh 1   # pilot, 1 seed: checks everything works (minutes)
+bash scripts/run_poc.sh 2   # main sweep, 5 seeds × 6 data sizes (hours; --resume safe)
+bash scripts/run_poc.sh 3   # mechanism: depth, circuit, entanglement, width variants
+bash scripts/run_poc.sh 4   # diagnostics on saved runs + trainability scan
+```
+
+`scripts/summarize.py` reports mean ± std per model and data size, and the
+quantum − classical difference paired by seed (same training subset), with
+win counts and p-values, plus a plot of accuracy vs. training-set size.
+
+### Reading the results
+
+| observation | what it suggests |
+|---|---|
+| `quantum_head` > `linear_head` / `mlp_head` only | promising, but not yet attributable to the circuit |
+| `quantum_head` ≈ `compress_only_head` | the gain comes from the compressor and cos features, not the circuit |
+| `quantum_head` > `quantum_noent_head` | entanglement contributes, so check `interaction_share` in diagnostics |
+| `quantum_head` ≈ `quantum_noent_head` | a product circuit does just as well: no evidence that entanglement matters |
+| `quantum_head` > `fourier_head` | the circuit expresses nothing extra, so the gain is an inductive bias or regularisation from its constrained parameters (strongest when data is scarce) |
+| `quantum_head` ≈ `fourier_sep_head` | the circuit acts like independent single-qubit features |
+| the gap shrinks as `n_train` grows | consistent with a low-data regularisation story |
+
+### Diagnostics (`scripts/diagnose.py`)
+
+- **interaction share**: the fraction of the trained circuit's output variance that a
+  separable (per-qubit) Fourier model cannot explain. This is the direct measure of
+  whether cross-qubit correlations are actually *used*.
+- **Meyer–Wallach entanglement** of the trained states vs. random weights. High
+  entanglement with ~0 interaction share means the readout cannot see the entanglement.
+- **angle saturation**, **per-qubit output std** and **qubit contribution**: dead or
+  saturated qubits waste capacity.
+- **trainability scan**: gradient variance vs. qubits and layers (barren plateaus).
+
+> Already found while building this: with QuFeX at **1 layer** the CZ ring sits
+> directly before the Z measurement, and CZ commutes with Z, so the outputs are
+> *identical* with or without entanglement (`tests/test_qufex_one_layer_...`).
+> That holds for this re-implementation. Check whether it holds for the real
+> QuFeX circuit and the Qu-Net 8(1) configuration.
+
 ## Things reviewers will ask about
 
 - **Classical simulability.** Up to about 30 qubits the circuit can be simulated
@@ -113,7 +163,8 @@ evaluation-only in practice.
 circuits/        circuit registry + definitions
 models/          backbone loading, quantum layers/mixers, heads, adapter LM, registry
 data.py          HF datasets, balanced low-data subsampling, synthetic offline data
-train_classifier.py, train_lm.py, scripts/low_data_sweep.py
+train_classifier.py, train_lm.py
+scripts/         low_data_sweep.py, summarize.py, diagnose.py, run_poc.sh
 configs/         YAML configs
 tests/           offline tests with tiny random backbones
 ```

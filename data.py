@@ -28,7 +28,10 @@ def balanced_subsample(labels, n_total, seed):
 def load_classification(config, tokenizer=None):
     """Return dict(train=(input_ids, attention_mask, labels), eval=(...), n_classes)."""
     if config.get("synthetic"):
-        return _synthetic_classification(config["synthetic"], config.get("seed", 0))
+        spec = dict(config["synthetic"])
+        if config.get("n_train"):
+            spec["n_train"] = config["n_train"]
+        return _synthetic_classification(spec, config.get("seed", 0))
 
     from datasets import load_dataset
 

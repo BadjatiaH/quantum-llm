@@ -67,3 +67,85 @@ def test_smoke_training_runs():
     cfg = load_config(os.path.join(root, "configs/smoke_test.yaml"), ["epochs=2", "verbose=false"])
     res = run(cfg)
     assert 0.0 <= res["final"]["eval_acc"] <= 1.0
+
+
+# ---------------------------------------------------------------------------
+# Baselines and diagnostics
+# ---------------------------------------------------------------------------
+def _outputs(cfg, X, w):
+    q, _ = get_circuit(cfg)
+    return torch.stack(list(q(X, **w)), -1).double()
+
+
+@pytest.mark.parametrize("name", list(CIRCUIT_REGISTRY))
+def test_tensor_fourier_spans_circuit(name):
+    """The fourier_head basis contains every function the circuit can output."""
+    from models.quantum_layers import FourierMixer
+    cfg = {"circuit": name, "n_qubits": 4, "n_layers": 2}
+    _, shapes = get_circuit(cfg)
+    torch.manual_seed(0)
+    w = {k: torch.rand(s) * 6.28 for k, s in shapes.items()}
+    X = (torch.rand(1500, 4) * 2 - 1) * torch.pi
+    Y = _outputs(cfg, X, w)
+    m = FourierMixer({**cfg, "fourier_mode": "tensor"})
+    cos, sin = m._per_qubit(X)
+    b = torch.cat([torch.ones_like(cos[..., :1]), cos, sin], -1)
+    f = b[:, 0]
+    for i in range(1, 4):
+        f = (f.unsqueeze(-1) * b[:, i].unsqueeze(1)).flatten(1)
+    f = f.double()
+    resid = f @ torch.linalg.lstsq(f, Y).solution - Y
+    assert resid.abs().max() < 1e-6
+
+
+@pytest.mark.parametrize("name", list(CIRCUIT_REGISTRY))
+def test_no_entangle_outputs_are_independent(name):
+    cfg = {"circuit": name, "n_qubits": 4, "n_layers": 2, "entangle": False}
+    _, shapes = get_circuit(cfg)
+    w = {k: torch.rand(s) * 6.28 for k, s in shapes.items()}
+    X = (torch.rand(50, 4) * 2 - 1) * torch.pi
+    X2 = X.clone()
+    X2[:, 1:] = 0.3
+    assert torch.allclose(_outputs(cfg, X, w)[:, 0], _outputs(cfg, X2, w)[:, 0], atol=1e-6)
+
+
+def test_qufex_one_layer_entanglers_do_not_affect_z_readout():
+    """CZ commutes with Z, so a CZ ring right before the measurement is invisible."""
+    cfg = {"circuit": "qufex_circuit", "n_qubits": 4, "n_layers": 1}
+    _, shapes = get_circuit(cfg)
+    w = {k: torch.rand(s) * 6.28 for k, s in shapes.items()}
+    X = (torch.rand(50, 4) * 2 - 1) * torch.pi
+    assert torch.allclose(_outputs(cfg, X, w), _outputs({**cfg, "entangle": False}, X, w), atol=1e-6)
+
+
+def test_meyer_wallach_reference_states():
+    from scripts.diagnose import meyer_wallach
+    product = torch.zeros(1, 4, dtype=torch.complex128)
+    product[0, 0] = 1
+    bell = torch.zeros(1, 4, dtype=torch.complex128)
+    bell[0, 0] = bell[0, 3] = 2 ** -0.5
+    assert meyer_wallach(product, 2).item() == pytest.approx(0.0, abs=1e-9)
+    assert meyer_wallach(bell, 2).item() == pytest.approx(1.0, abs=1e-9)
+
+
+def test_sweep_summarize_diagnose_pipeline(tmp_path):
+    import subprocess
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    py = sys.executable
+    csv_path, runs = tmp_path / "s.csv", tmp_path / "runs"
+    env = {**os.environ, "PYTHONPATH": root}
+    subprocess.run([py, "scripts/low_data_sweep.py", "--config", "configs/smoke_test.yaml",
+                    "--set", "epochs=2", f"output_dir={runs}",
+                    "--models", "linear_head", "fourier_head", "quantum_noent_head", "quantum_head",
+                    "--n-train", "32", "--seeds", "0", "1", "--out", str(csv_path)],
+                   cwd=root, env=env, check=True, capture_output=True)
+    subprocess.run([py, "scripts/summarize.py", str(csv_path), "--out", str(tmp_path / "sum")],
+                   cwd=root, env=env, check=True, capture_output=True)
+    assert (tmp_path / "sum.md").exists() and (tmp_path / "sum.png").exists()
+    out = subprocess.run([py, "scripts/diagnose.py", "run", str(runs / "quantum_noent_head_n32_s0.json"),
+                          "--out", str(tmp_path / "d.json")],
+                         cwd=root, env=env, check=True, capture_output=True)
+    import json
+    rep = json.load(open(tmp_path / "d.json"))[0]
+    assert rep["entangle"] is False
+    assert rep["meyer_wallach_trained"]["mean"] == pytest.approx(0.0, abs=1e-6)

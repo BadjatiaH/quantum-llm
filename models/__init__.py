@@ -15,15 +15,25 @@ def _with(cls, **defaults):
 CLASSIFIER_REGISTRY = {
     "linear_head": _with(LinearHeadClassifier),
     "quantum_head": _with(CompressedHeadClassifier, mixer="quantum"),
-    "mlp_head": _with(CompressedHeadClassifier, mixer="mlp"),          # param-matched-ish classical
+    # Same circuit with every two-qubit gate removed (product state): is entanglement doing anything?
+    "quantum_noent_head": _with(CompressedHeadClassifier, mixer="quantum", entangle=False),
+    # Classical baselines for the mixer, all with the same compressor and output layer
+    "mlp_head": _with(CompressedHeadClassifier, mixer="mlp"),
+    "mlp_matched_head": _with(CompressedHeadClassifier, mixer="mlp", mixer_hidden="match"),
     "linear_mixer_head": _with(CompressedHeadClassifier, mixer="linear"),
+    # Exactly the circuit's function class (all Fourier terms), without quantum constraints
+    "fourier_head": _with(CompressedHeadClassifier, mixer="fourier", fourier_mode="tensor"),
+    # Same frequencies with no cross-qubit terms
+    "fourier_sep_head": _with(CompressedHeadClassifier, mixer="fourier", fourier_mode="separable"),
     "compress_only_head": _with(CompressedHeadClassifier, mixer="identity"),  # ablation
 }
 
 # Causal LM (frozen decoder + per-token residual adapters)
 LM_REGISTRY = {
     "quantum_adapter_lm": _with(AdapterLM, mixer="quantum"),
+    "quantum_noent_adapter_lm": _with(AdapterLM, mixer="quantum", entangle=False),
     "mlp_adapter_lm": _with(AdapterLM, mixer="mlp"),
+    "fourier_sep_adapter_lm": _with(AdapterLM, mixer="fourier", fourier_mode="separable"),
     "compress_only_adapter_lm": _with(AdapterLM, mixer="identity"),
 }
 

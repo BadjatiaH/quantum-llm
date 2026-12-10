@@ -62,17 +62,89 @@ class LinearMixer(nn.Module):
         return torch.cos(self.lin(angles))
 
 
+def circuit_param_count(config):
+    """Number of trainable circuit weights for ``config`` (no QNode built)."""
+    from circuits import CIRCUIT_REGISTRY
+    _, shapes = CIRCUIT_REGISTRY[config.get("circuit", "qufex_circuit")](
+        config.get("n_qubits", 8), config.get("n_layers", 1))
+    total = 0
+    for s in shapes.values():
+        n = 1
+        for d in s:
+            n *= d
+        total += n
+    return total
+
+
 class MLPMixer(nn.Module):
-    """Classical stand-in with a hidden layer; ``mixer_hidden`` sets its size."""
+    """Classical stand-in with a hidden layer.
+
+    ``mixer_hidden``: an int, or ``"match"`` to size the hidden layer so the MLP
+    has about as many parameters as the circuit it replaces (minimum 1 unit).
+    """
 
     def __init__(self, config):
         super().__init__()
         n = config.get("n_qubits", 8)
         h = config.get("mixer_hidden", 2 * n)
+        if h == "match":
+            target = circuit_param_count(config)
+            h = max(1, round((target - n) / (2 * n + 1)))
         self.net = nn.Sequential(nn.Linear(n, h), nn.GELU(), nn.Linear(h, n), nn.Tanh())
 
     def forward(self, angles):
         return self.net(angles)
+
+
+class FourierMixer(nn.Module):
+    """Classical trigonometric-polynomial model of the angles.
+
+    A circuit that encodes each input with K rotations outputs a Fourier series
+    with frequencies in {-K..K} per input. This mixer fits that series directly:
+
+    ``fourier_mode: tensor``     all products over qubits of {1, cos(k a), sin(k a)},
+                                 (2K+1)^n features. This is exactly the function
+                                 class the circuit can express, with no quantum
+                                 constraint on the coefficients.
+    ``fourier_mode: separable``  {cos(k a_i), sin(k a_i)} per qubit, no cross terms.
+                                 This is what a model without interactions can do.
+
+    If quantum beats ``tensor``, the gain comes from the circuit's constraints
+    (inductive bias or regularisation), not its expressivity. If ``separable``
+    matches quantum, the cross-qubit interactions are not being used.
+    """
+
+    MAX_TENSOR_FEATURES = 20000
+
+    def __init__(self, config):
+        super().__init__()
+        from circuits import max_frequency
+        self.n = config.get("n_qubits", 8)
+        self.K = config.get("fourier_degree") or max_frequency(config)
+        self.mode = config.get("fourier_mode", "tensor")
+        if self.mode == "tensor":
+            n_feat = (2 * self.K + 1) ** self.n
+            if n_feat > self.MAX_TENSOR_FEATURES:
+                raise ValueError(f"tensor Fourier basis has {n_feat} features; "
+                                 f"use fourier_mode=separable or fewer qubits")
+        else:
+            n_feat = 2 * self.K * self.n
+        self.lin = nn.Linear(n_feat, self.n)
+        self.register_buffer("k", torch.arange(1, self.K + 1, dtype=torch.float32))
+
+    def _per_qubit(self, angles):
+        ka = angles.unsqueeze(-1) * self.k                  # [N, n, K]
+        return torch.cos(ka), torch.sin(ka)
+
+    def forward(self, angles):
+        cos, sin = self._per_qubit(angles)
+        if self.mode != "tensor":
+            return self.lin(torch.cat([cos, sin], dim=-1).flatten(1))
+        basis = torch.cat([torch.ones_like(cos[..., :1]), cos, sin], dim=-1)  # [N, n, 2K+1]
+        feats = basis[:, 0]
+        for q in range(1, self.n):                           # running outer product
+            feats = (feats.unsqueeze(-1) * basis[:, q].unsqueeze(1)).flatten(1)
+        return self.lin(feats)
 
 
 class IdentityMixer(nn.Module):
@@ -89,6 +161,7 @@ MIXERS = {
     "quantum": QuantumMixer,
     "linear": LinearMixer,
     "mlp": MLPMixer,
+    "fourier": FourierMixer,
     "identity": IdentityMixer,
 }
 

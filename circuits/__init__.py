@@ -1,21 +1,22 @@
 """Quantum circuit registry.
 
 Mirrors the ``get_circuit(config) -> (qnode, weight_shapes)`` interface used by
-the segmentation codebase, so circuits can be shared between projects.
+the segmentation codebase.
 
-Every qnode here takes ``inputs`` of shape ``[N, n_qubits]`` (or ``[n_qubits]``)
-already scaled to rotation angles, plus its weight tensors as keyword arguments,
-and returns a tuple of ``n_qubits`` Pauli-Z expectation values, each of shape
-``[N]``. Batching uses PennyLane parameter broadcasting, so one call evaluates
-all N circuits (N = B for a head, B*T for a per-token adapter).
+Every qnode takes ``inputs`` of shape ``[N, n_qubits]`` (or ``[n_qubits]``),
+already scaled to rotation angles, plus its weight tensors as keyword arguments.
+By default it returns a tuple of ``n_qubits`` Pauli-Z expectation values, each
+of shape ``[N]``. Batching uses PennyLane parameter broadcasting, so one call
+evaluates all N circuits.
 """
 import pennylane as qml
 
 from circuits.library import (
-    qufex_circuit,
+    ENCODINGS_PER_QUBIT,
     qbnet_circuit,
-    strongly_entangling_circuit,
+    qufex_circuit,
     reupload_circuit,
+    strongly_entangling_circuit,
 )
 
 CIRCUIT_REGISTRY = {
@@ -40,10 +41,11 @@ def make_device(n_qubits, device="default.qubit", shots=None):
     return qml.device(device, wires=n_qubits, shots=shots)
 
 
-def get_circuit(config):
+def get_circuit(config, measure="expval"):
     """Return ``(qnode, weight_shapes)`` for ``config['circuit']``.
 
-    Config keys: circuit, n_qubits, n_layers, device, shots, diff_method.
+    Config keys: circuit, n_qubits, n_layers, entangle, device, shots, diff_method.
+    ``measure='state'`` returns the statevector instead (for diagnostics).
     """
     name = config.get("circuit", "qufex_circuit")
     if name not in CIRCUIT_REGISTRY:
@@ -51,12 +53,27 @@ def get_circuit(config):
     n_qubits = config.get("n_qubits", 8)
     n_layers = config.get("n_layers", 1)
     device = config.get("device", "default.qubit")
-    shots = config.get("shots")
+    shots = None if measure == "state" else config.get("shots")
     diff_method = config.get("diff_method") or (
         "backprop" if device == "default.qubit" and shots is None else "parameter-shift"
     )
 
-    circuit_fn, weight_shapes = CIRCUIT_REGISTRY[name](n_qubits, n_layers)
-    dev = make_device(n_qubits, device, shots)
-    qnode = qml.QNode(circuit_fn, dev, interface="torch", diff_method=diff_method)
+    ops, weight_shapes = CIRCUIT_REGISTRY[name](n_qubits, n_layers, entangle=config.get("entangle", True))
+
+    if measure == "state":
+        def circuit(inputs, **weights):
+            ops(inputs, **weights)
+            return qml.state()
+    else:
+        def circuit(inputs, **weights):
+            ops(inputs, **weights)
+            return tuple(qml.expval(qml.PauliZ(i)) for i in range(n_qubits))
+
+    dev = make_device(n_qubits, device if measure != "state" else "default.qubit", shots)
+    qnode = qml.QNode(circuit, dev, interface="torch", diff_method=diff_method)
     return qnode, weight_shapes
+
+
+def max_frequency(config):
+    """Highest frequency per input in the circuit's Fourier series."""
+    return ENCODINGS_PER_QUBIT[config.get("circuit", "qufex_circuit")](config.get("n_layers", 1))

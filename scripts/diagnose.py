@@ -1,0 +1,221 @@
+"""Diagnostics for explaining *why* a quantum head does or doesn't help.
+
+1. Trained-model analysis (needs a run saved by train_classifier.py / the sweep):
+
+    python scripts/diagnose.py run runs/poc_sst2/quantum_head_n64_s0.json
+
+   Reports, on the eval set:
+   - angle saturation      fraction of encoded angles near ±π (tanh saturated;
+                           the compressor is pushing inputs to the edge)
+   - output usage          per-qubit std of <Z_i>, effective rank of the outputs,
+                           and each qubit's share of the output layer
+   - entanglement          mean Meyer-Wallach Q of the trained states vs the
+                           same circuit with random weights (0 = product state)
+   - interaction share     1 - R^2 of the best *separable* Fourier fit to the
+                           trained circuit's outputs: the fraction of output
+                           variance that comes from cross-qubit terms. ~0 means
+                           the trained circuit is effectively a product of
+                           single-qubit functions, so entanglement isn't being used.
+
+2. Trainability scan (no training needed):
+
+    python scripts/diagnose.py scan --circuits qufex_circuit qbnet_circuit reupload_circuit \
+        --qubits 2 4 6 8 10 --layers 1 2 4 --out results/grad_scan.csv
+
+   Variance of dC/d(theta), C = mean_i <Z_i>, averaged over all parameters,
+   over random weights and inputs. Exponential decay
+   with qubit count is the barren-plateau signature: it tells you how far you
+   can scale before training stalls.
+"""
+import argparse
+import csv
+import json
+import os
+import sys
+
+import numpy as np
+import torch
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from circuits import get_circuit  # noqa: E402
+
+
+# ---------------------------------------------------------------------------
+# Measures
+# ---------------------------------------------------------------------------
+def meyer_wallach(states, n_qubits):
+    """Q in [0, 1] for each state in a batch [N, 2^n] (0 = product state)."""
+    psi = states.reshape(-1, *([2] * n_qubits))
+    purities = []
+    for k in range(n_qubits):
+        a = torch.movedim(psi, k + 1, 1).reshape(psi.shape[0], 2, -1)
+        rho = a @ a.conj().transpose(1, 2)                      # reduced state of qubit k
+        purities.append((rho.abs() ** 2).sum(dim=(1, 2)).real)
+    return 2 * (1 - torch.stack(purities, 1).mean(1))
+
+
+def separable_r2(angles, outputs, K):
+    """R^2 of the best fit using only per-qubit Fourier terms (no cross terms)."""
+    k = torch.arange(1, K + 1, dtype=torch.float64)
+    ka = angles.double().unsqueeze(-1) * k
+    X = torch.cat([torch.ones(len(angles), 1, dtype=torch.float64),
+                   torch.cat([torch.cos(ka), torch.sin(ka)], -1).flatten(1)], 1)
+    Y = outputs.double()
+    sol = torch.linalg.lstsq(X, Y).solution
+    resid = ((X @ sol - Y) ** 2).sum(0)
+    total = ((Y - Y.mean(0)) ** 2).sum(0).clamp(min=1e-12)
+    return (1 - resid / total).numpy()
+
+
+def effective_rank(x):
+    """Participation ratio of the covariance eigenvalues (1..dim)."""
+    ev = torch.linalg.eigvalsh(torch.cov(x.double().T)).clamp(min=0)
+    return float(ev.sum() ** 2 / (ev ** 2).sum().clamp(min=1e-12))
+
+
+# ---------------------------------------------------------------------------
+# 1. Trained-model analysis
+# ---------------------------------------------------------------------------
+def analyze_run(json_path, max_points=2000):
+    from circuits import max_frequency
+    from data import load_classification
+    from models import get_model
+    from train_classifier import get_features
+    from utils import pick_device, set_seed
+
+    result = json.load(open(json_path))
+    config = result["config"]
+    weights_path = os.path.splitext(json_path)[0] + ".pt"
+    device = pick_device(config)
+
+    tokenizer = None
+    if not config.get("synthetic"):
+        from models.backbone import load_tokenizer
+        tokenizer = load_tokenizer(config)
+    data = load_classification(config, tokenizer)
+    set_seed(config.get("seed", 0))  # same init as training (matters for random test backbones)
+    model = get_model(config).to(device)
+    missing, unexpected = model.load_state_dict(torch.load(weights_path), strict=False)
+    missing = [m for m in missing if not m.startswith("backbone.")]
+    if missing or unexpected:
+        raise RuntimeError(f"weights mismatch: missing={missing} unexpected={unexpected}")
+    model.eval()
+    config = {**config, **model.config}
+    if not hasattr(model, "mixer") or not hasattr(model.mixer, "qnode"):
+        raise SystemExit("diagnose run: this model has no quantum mixer")
+
+    feats = get_features(model, data, config, device)["eval"][:max_points].to(device)
+    n = config.get("n_qubits", 8)
+    with torch.no_grad():
+        angles = model.compress(feats).float().cpu()
+        outs = model.mixer(angles).float()
+        weights = {k: w.detach().cpu() for k, w in model.mixer.weights.items()}
+
+        state_qnode, shapes = get_circuit(config, measure="state")
+        q_trained = meyer_wallach(state_qnode(angles, **weights), n)
+        rand_w = {k: torch.rand(s) * 2 * torch.pi for k, s in shapes.items()}
+        q_random = meyer_wallach(state_qnode(angles, **rand_w), n)
+
+        W = model.fc.weight.detach().cpu()                       # [classes, n_qubits]
+        contrib = W.abs().sum(0) * outs.std(0)
+        contrib = contrib / contrib.sum().clamp(min=1e-12)
+
+    r2_sep = separable_r2(angles, outs, max_frequency(config))
+    report = {
+        "run": json_path,
+        "eval_acc": result["final"]["eval_acc"],
+        "entangle": config.get("entangle", True),
+        "angle_saturation_frac": float((angles.abs() > 0.9 * np.pi).float().mean()),
+        "angle_std_per_qubit": [round(float(x), 3) for x in angles.std(0)],
+        "output_std_per_qubit": [round(float(x), 3) for x in outs.std(0)],
+        "output_effective_rank": round(effective_rank(outs), 3),
+        "qubit_contribution_share": [round(float(x), 3) for x in contrib],
+        "meyer_wallach_trained": {"mean": float(q_trained.mean()), "std": float(q_trained.std())},
+        "meyer_wallach_random_weights": {"mean": float(q_random.mean()), "std": float(q_random.std())},
+        "separable_r2_per_qubit": [round(float(x), 4) for x in r2_sep],
+        "interaction_share": round(float(1 - np.mean(r2_sep)), 4),
+    }
+    return report
+
+
+# ---------------------------------------------------------------------------
+# 2. Trainability scan
+# ---------------------------------------------------------------------------
+def grad_variance(circuit, n_qubits, n_layers, n_samples=200, seed=0):
+    """Mean over all circuit parameters of Var[d C / d theta], where
+    C = mean_i <Z_i> (the head reads every qubit), over random weights and inputs."""
+    torch.manual_seed(seed)
+    qnode, shapes = get_circuit({"circuit": circuit, "n_qubits": n_qubits, "n_layers": n_layers})
+    grads = []
+    for _ in range(n_samples):
+        w = {k: (torch.rand(s) * 2 * torch.pi).requires_grad_() for k, s in sorted(shapes.items())}
+        x = (torch.rand(n_qubits) * 2 - 1) * torch.pi
+        cost = torch.stack(list(qnode(x, **w))).mean()
+        g = torch.autograd.grad(cost, list(w.values()))
+        grads.append(torch.cat([t.flatten() for t in g]))
+    return float(torch.stack(grads).var(0).mean())
+
+
+def scan(args):
+    rows = []
+    for c in args.circuits:
+        for L in args.layers:
+            for n in args.qubits:
+                if c == "qufex_circuit" and n % 2:
+                    continue
+                v = grad_variance(c, n, L, args.samples)
+                rows.append({"circuit": c, "n_layers": L, "n_qubits": n, "grad_var": v})
+                print(f"{c:22s} L={L} n={n:2d}  mean Var[dC/dtheta] = {v:.3e}")
+    os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
+    with open(args.out, "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=list(rows[0]))
+        w.writeheader()
+        w.writerows(rows)
+
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    fig, ax = plt.subplots(figsize=(7, 4.5))
+    for c in args.circuits:
+        for L in args.layers:
+            pts = [(r["n_qubits"], r["grad_var"]) for r in rows if r["circuit"] == c and r["n_layers"] == L]
+            if pts:
+                ax.plot(*zip(*pts), "o-", label=f"{c} L={L}")
+    ax.set_yscale("log")
+    ax.set_xlabel("qubits")
+    ax.set_ylabel("mean Var[∂C/∂θ]")
+    ax.grid(alpha=0.3)
+    ax.legend(fontsize=7)
+    fig.tight_layout()
+    fig.savefig(os.path.splitext(args.out)[0] + ".png", dpi=150)
+    print(f"wrote {args.out}")
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="cmd", required=True)
+    r = sub.add_parser("run")
+    r.add_argument("json", nargs="+", help="run JSON(s) saved by train_classifier.py")
+    r.add_argument("--out", help="write all reports to this JSON file")
+    s = sub.add_parser("scan")
+    s.add_argument("--circuits", nargs="+", default=["qufex_circuit", "qbnet_circuit", "reupload_circuit"])
+    s.add_argument("--qubits", nargs="+", type=int, default=[2, 4, 6, 8, 10])
+    s.add_argument("--layers", nargs="+", type=int, default=[1, 2, 4])
+    s.add_argument("--samples", type=int, default=200)
+    s.add_argument("--out", default="results/grad_scan.csv")
+    args = p.parse_args()
+
+    if args.cmd == "scan":
+        scan(args)
+        return
+    reports = [analyze_run(j) for j in args.json]
+    for rep in reports:
+        print(json.dumps(rep, indent=2))
+    if args.out:
+        os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
+        json.dump(reports, open(args.out, "w"), indent=2)
+
+
+if __name__ == "__main__":
+    main()

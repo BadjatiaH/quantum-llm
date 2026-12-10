@@ -1,36 +1,46 @@
 """Circuit definitions.
 
-Each builder takes ``(n_qubits, n_layers)`` and returns ``(circuit_fn, weight_shapes)``.
-``circuit_fn(inputs, **weights)`` must be wrapped in a QNode by ``get_circuit``.
+Each builder takes ``(n_qubits, n_layers, entangle=True)`` and returns
+``(ops_fn, weight_shapes)``. ``ops_fn(inputs, **weights)`` applies gates only;
+``get_circuit`` adds the measurement (Pauli-Z expvals, or the state for diagnostics).
 
-NOTE: qufex_circuit and qbnet_circuit are re-implemented from the summaries in
-the segmentation repo's docstrings (QuFeX: H + RZ encoding, split RX/RZ and RX/RY
-trainable blocks, CZ ring; QB-Net: RY encoding, U3 layers, open CNOT ladder).
-If your circuits.py differs, drop your versions in here: the interface matches.
+``entangle=False`` drops every two-qubit gate. The circuit then prepares a
+product state, every qubit evolves independently, and each output <Z_i> depends
+only on input i. Comparing a circuit with and without entanglement is the most
+direct test of whether entanglement is behind an advantage.
+
+NOTE: qufex and qbnet are re-implemented from the summaries in the segmentation
+repo's docstrings. If your circuits.py differs, paste your versions in here.
 """
 import pennylane as qml
 
 
 def _angle(inputs, i):
-    # Works for both a single sample [n_qubits] and a batch [N, n_qubits].
+    # Works for a single sample [n_qubits] and a batch [N, n_qubits].
     return inputs[..., i]
+
+
+def _cz_ring(n):
+    for i in range(n):
+        qml.CZ(wires=[i, (i + 1) % n])
+
+
+def _cnot_ladder(n):
+    for i in range(n - 1):
+        qml.CNOT(wires=[i, i + 1])
 
 
 # ---------------------------------------------------------------------------
 # QuFeX (Jain & Kalev 2025)
 # ---------------------------------------------------------------------------
-def qufex_circuit(n_qubits, n_layers):
+def qufex_circuit(n_qubits, n_layers, entangle=True):
     if n_qubits % 2:
         raise ValueError("qufex_circuit needs an even number of qubits")
     half = n_qubits // 2
-    weight_shapes = {
-        "weights_u1": (n_layers, half, 2),  # RX, RZ on the first half
-        "weights_u2": (n_layers, half, 2),  # RX, RY on the second half
-    }
+    weight_shapes = {"weights_u1": (n_layers, half, 2), "weights_u2": (n_layers, half, 2)}
 
-    def circuit(inputs, weights_u1, weights_u2):
-        # X-basis angle embedding: H then RZ(x)
-        for i in range(n_qubits):
+    def ops(inputs, weights_u1, weights_u2):
+        for i in range(n_qubits):  # X-basis angle embedding
             qml.Hadamard(wires=i)
             qml.RZ(_angle(inputs, i), wires=i)
         for layer in range(n_layers):
@@ -39,65 +49,76 @@ def qufex_circuit(n_qubits, n_layers):
                 qml.RZ(weights_u1[layer, j, 1], wires=j)
                 qml.RX(weights_u2[layer, j, 0], wires=half + j)
                 qml.RY(weights_u2[layer, j, 1], wires=half + j)
-            for i in range(n_qubits):  # CZ ring
-                qml.CZ(wires=[i, (i + 1) % n_qubits])
-        return tuple(qml.expval(qml.PauliZ(i)) for i in range(n_qubits))
+            if entangle:
+                _cz_ring(n_qubits)
 
-    return circuit, weight_shapes
+    return ops, weight_shapes
 
 
 # ---------------------------------------------------------------------------
 # QB-Net (Xu, Zhao & Li 2025)
 # ---------------------------------------------------------------------------
-def qbnet_circuit(n_qubits, n_layers):
+def qbnet_circuit(n_qubits, n_layers, entangle=True):
     weight_shapes = {"weights": (n_layers, n_qubits, 3)}
 
-    def circuit(inputs, weights):
+    def ops(inputs, weights):
         for i in range(n_qubits):
             qml.RY(_angle(inputs, i), wires=i)
         for layer in range(n_layers):
             for i in range(n_qubits):
                 qml.U3(weights[layer, i, 0], weights[layer, i, 1], weights[layer, i, 2], wires=i)
-            for i in range(n_qubits - 1):  # open CNOT ladder
-                qml.CNOT(wires=[i, i + 1])
-        return tuple(qml.expval(qml.PauliZ(i)) for i in range(n_qubits))
+            if entangle:
+                _cnot_ladder(n_qubits)
 
-    return circuit, weight_shapes
+    return ops, weight_shapes
 
 
 # ---------------------------------------------------------------------------
 # Strongly entangling layers (PennyLane template)
 # ---------------------------------------------------------------------------
-def strongly_entangling_circuit(n_qubits, n_layers):
+def strongly_entangling_circuit(n_qubits, n_layers, entangle=True):
     weight_shapes = {"weights": (n_layers, n_qubits, 3)}
 
-    def circuit(inputs, weights):
+    def ops(inputs, weights):
         for i in range(n_qubits):
             qml.RY(_angle(inputs, i), wires=i)
-        qml.StronglyEntanglingLayers(weights, wires=range(n_qubits))
-        return tuple(qml.expval(qml.PauliZ(i)) for i in range(n_qubits))
+        if entangle:
+            qml.StronglyEntanglingLayers(weights, wires=range(n_qubits))
+        else:
+            for layer in range(n_layers):
+                for i in range(n_qubits):
+                    qml.Rot(weights[layer, i, 0], weights[layer, i, 1], weights[layer, i, 2], wires=i)
 
-    return circuit, weight_shapes
+    return ops, weight_shapes
 
 
 # ---------------------------------------------------------------------------
 # Data re-uploading (in the spirit of IonQ's LLM fine-tuning paper)
 # ---------------------------------------------------------------------------
-def reupload_circuit(n_qubits, n_layers):
-    """Re-encode the input before every variational layer, with long-range
-    entanglers (CNOT from qubit i to i + n/2) in addition to a nearest-neighbour ring."""
+def reupload_circuit(n_qubits, n_layers, entangle=True):
+    """Re-encode the input before every layer, so each qubit sees frequencies up
+    to n_layers. Entanglers: nearest-neighbour ring plus long-range CNOTs."""
     weight_shapes = {"weights": (n_layers, n_qubits, 3)}
 
-    def circuit(inputs, weights):
+    def ops(inputs, weights):
         for layer in range(n_layers):
             for i in range(n_qubits):
                 qml.RY(_angle(inputs, i), wires=i)
                 qml.Rot(weights[layer, i, 0], weights[layer, i, 1], weights[layer, i, 2], wires=i)
-            for i in range(n_qubits):
-                qml.CNOT(wires=[i, (i + 1) % n_qubits])
-            if n_qubits >= 4:
-                for i in range(n_qubits // 2):
-                    qml.CNOT(wires=[i, i + n_qubits // 2])
-        return tuple(qml.expval(qml.PauliZ(i)) for i in range(n_qubits))
+            if entangle:
+                for i in range(n_qubits):
+                    qml.CNOT(wires=[i, (i + 1) % n_qubits])
+                if n_qubits >= 4:
+                    for i in range(n_qubits // 2):
+                        qml.CNOT(wires=[i, i + n_qubits // 2])
 
-    return circuit, weight_shapes
+    return ops, weight_shapes
+
+
+# Max frequency per qubit in the circuit's output, used to size Fourier baselines.
+ENCODINGS_PER_QUBIT = {
+    "qufex_circuit": lambda n_layers: 1,
+    "qbnet_circuit": lambda n_layers: 1,
+    "strongly_entangling": lambda n_layers: 1,
+    "reupload_circuit": lambda n_layers: n_layers,
+}

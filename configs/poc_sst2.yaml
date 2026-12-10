@@ -1,0 +1,33 @@
+# Proof-of-concept config: frozen MiniLM embeddings + head comparison on SST-2.
+# Sized for a 4 GB laptop GPU (RTX 2050): the GPU only runs the one-time
+# embedding pass; circuits (8 qubits) simulate on CPU, which is fast at this size.
+#
+# Used by scripts/run_poc.sh. Override anything with --set key=value.
+backbone: sentence-transformers/all-MiniLM-L6-v2
+pooling: mean
+max_length: 64
+encode_batch_size: 64          # lower to 32 if the GPU runs out of memory
+
+dataset:
+  name: stanfordnlp/sst2
+  text_field: sentence
+  label_field: label
+  train_split: train
+  eval_split: validation       # 872 labelled sentences, used only for final reporting
+n_eval: null
+
+circuit: qufex_circuit
+n_qubits: 8
+n_layers: 2                    # NOTE: qufex with 1 layer is provably a product circuit for <Z> readout
+device: default.qubit
+quantum_init_scale: 0.01
+
+epochs: 30
+batch_size: 16
+lr: 0.001
+quantum_lr: 0.01
+weight_decay: 0.01
+dropout: 0.1
+cache_embeddings: true
+cache_dir: cache/embeddings
+output_dir: runs/poc_sst2

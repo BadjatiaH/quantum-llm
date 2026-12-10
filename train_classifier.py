@@ -75,6 +75,7 @@ def run(config):
     config.setdefault("n_classes", data["n_classes"])
 
     model = get_model(config).to(device)
+    config = {**config, **getattr(model, "config", {})}  # include registry defaults (e.g. entangle)
     params = count_parameters(model)
 
     cached = model.backbone_frozen and config.get("cache_embeddings", True)
@@ -119,7 +120,12 @@ def run(config):
               "history": history, "train_seconds": round(time.time() - t0, 2)}
     out_dir = config.get("output_dir")
     if out_dir:
-        save_json(result, os.path.join(out_dir, f"{config['model']}_n{config.get('n_train')}_s{config.get('seed', 0)}.json"))
+        stem = f"{config.get('run_name', config['model'])}_n{config.get('n_train')}_s{config.get('seed', 0)}"
+        save_json(result, os.path.join(out_dir, stem + ".json"))
+        # Save only the trained (non-backbone) weights; diagnose.py reloads them.
+        head_state = {k: v.cpu() for k, v in model.state_dict().items() if not k.startswith("backbone.")}
+        torch.save(head_state, os.path.join(out_dir, stem + ".pt"))
+        result["weights_path"] = os.path.join(out_dir, stem + ".pt")
     return result
 
 

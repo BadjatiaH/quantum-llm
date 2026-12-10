@@ -50,8 +50,10 @@ def get_model(config):
 
 
 def count_parameters(model):
-    """Trainable parameter counts, split into quantum and classical."""
-    quantum = sum(p.numel() for n, p in model.named_parameters()
-                  if p.requires_grad and "mixer.weights" in n)
-    total = sum(p.numel() for p in model.parameters() if p.requires_grad)
-    return {"trainable": total, "quantum": quantum, "classical": total - quantum}
+    """Trainable parameter counts: total, quantum (circuit weights), classical,
+    and mixer (the part that differs between compared heads, quantum or not)."""
+    trainable = [(n, p.numel()) for n, p in model.named_parameters() if p.requires_grad]
+    total = sum(k for _, k in trainable)
+    quantum = sum(k for n, k in trainable if "mixer.weights" in n)
+    mixer = sum(k for n, k in trainable if ".mixer." in f".{n}")
+    return {"trainable": total, "quantum": quantum, "classical": total - quantum, "mixer": mixer}

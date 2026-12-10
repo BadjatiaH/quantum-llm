@@ -11,12 +11,21 @@ head; only the mixer changes. That isolates what the circuit contributes.
 
 A model spec ``name@key=value,key=value`` runs a variant with config overrides;
 its label in the CSV is the full spec.
+
+Fair tuning (``--tune lr=3e-4,1e-3,3e-3 mixer_lr=1e-3,1e-2``): every model gets
+the same grid, and for each (model, n_train, seed) the combination with the best
+*validation* accuracy is kept (needs ``n_val`` in the config). The eval split is
+never used for selection. All trials go to ``<out>.trials.csv`` so you can check
+how sensitive each model is to its learning rate. Models without mixer weights
+(linear_head, compress_only_head) skip the mixer_lr axis.
 """
 import argparse
 import copy
 import csv
+import itertools
 import os
 import re
+import shutil
 import sys
 
 import yaml
@@ -44,6 +53,55 @@ def safe_label(spec):
     return re.sub(r"[^A-Za-z0-9_.-]+", "-", spec).strip("-")
 
 
+def parse_tune(items):
+    """['lr=1e-3,3e-3', 'mixer_lr=0.01'] -> {'lr': [0.001, 0.003], 'mixer_lr': [0.01]}"""
+    grid = {}
+    for item in items:
+        k, v = item.split("=", 1)
+        grid[k] = [yaml.safe_load(x) for x in v.split(",")]
+    return grid
+
+
+def _score(res):
+    sel = res["selected"] or {"val_acc": -1.0, "val_loss": 0.0}
+    return (sel["val_acc"], -sel["val_loss"])
+
+
+def run_tuned(cfg, grid, trials_writer, label):
+    """Run every grid combination; return the result with the best val accuracy."""
+    keys = list(grid)
+    best, seen, out_dir, no_mixer = None, set(), cfg.get("output_dir"), False
+    for combo in itertools.product(*(grid[k] for k in keys)):
+        hp = dict(zip(keys, combo))
+        if no_mixer:
+            hp.pop("mixer_lr", None)  # no mixer weights: this axis changes nothing
+        tag = ";".join(f"{k}={v}" for k, v in hp.items())
+        if tag in seen:
+            continue
+        trial = {**cfg, **hp, "run_name": f"{cfg['run_name']}__{safe_label(tag)}"}
+        if out_dir:
+            trial["output_dir"] = os.path.join(out_dir, "trials")
+        res = run(trial)
+        if res["params"]["mixer"] == 0:
+            no_mixer = True
+            hp.pop("mixer_lr", None)
+            tag = ";".join(f"{k}={v}" for k, v in hp.items())
+        seen.add(tag)
+        res["hp"] = tag
+        sel = res["selected"] or {}
+        trials_writer.writerow({"label": label, "n_train": cfg["n_train"], "seed": cfg["seed"], "hp": tag,
+                                "val_acc": sel.get("val_acc"), "sel_acc": sel.get("eval_acc"),
+                                "final_acc": res["final"]["eval_acc"]})
+        if best is None or _score(res) > _score(best):
+            best = res
+    if out_dir:  # copy the chosen trial to the canonical name diagnose.py expects
+        stem = f"{cfg['run_name']}_n{cfg['n_train']}_s{cfg['seed']}"
+        src = os.path.splitext(best["weights_path"])[0]
+        for ext in (".json", ".pt"):
+            shutil.copyfile(src + ext, os.path.join(out_dir, stem + ext))
+    return best
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--config", required=True)
@@ -53,13 +111,25 @@ def main():
     p.add_argument("--seeds", nargs="+", type=int, default=[0, 1, 2, 3, 4])
     p.add_argument("--out", default="results/sweep.csv")
     p.add_argument("--resume", action="store_true", help="skip rows already in --out")
+    p.add_argument("--tune", nargs="*", default=[], metavar="KEY=V1,V2",
+                   help="hyperparameter grid, selected per run on the validation split")
     args = p.parse_args()
 
     base = load_config(args.config, args.set)
     base["verbose"] = False
+    grid = parse_tune(args.tune)
+    if grid and not base.get("n_val"):
+        raise SystemExit("--tune needs a validation split: set n_val in the config")
     os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
     fields = ["label", "model", "circuit", "n_qubits", "n_layers", "entangle", "n_train", "seed",
-              "trainable", "quantum", "final_acc", "best_acc", "final_train_acc", "train_seconds"]
+              "trainable", "quantum", "mixer", "hp", "sel_acc", "val_acc", "sel_step", "final_acc",
+              "best_acc", "final_train_acc", "train_seconds"]
+    trials_path = os.path.splitext(args.out)[0] + ".trials.csv"
+    trials_f = open(trials_path, "a" if args.resume and os.path.exists(trials_path) else "w", newline="")
+    trials = csv.DictWriter(trials_f, fieldnames=["label", "n_train", "seed", "hp", "val_acc", "sel_acc",
+                                                  "final_acc"])
+    if trials_f.tell() == 0:
+        trials.writeheader()
 
     done = set()
     if args.resume and os.path.exists(args.out):
@@ -79,8 +149,14 @@ def main():
                     name, overrides = parse_spec(spec)
                     cfg = copy.deepcopy(base) | overrides | {"model": name, "n_train": n, "seed": seed,
                                                              "run_name": safe_label(spec)}
-                    res = run(cfg)
+                    if grid:
+                        res = run_tuned(cfg, grid, trials, spec)
+                        trials_f.flush()
+                    else:
+                        res = run(cfg)
+                        res["hp"] = ""
                     cfg = res["config"]  # includes registry defaults
+                    sel = res["selected"] or {}
                     quantum = res["params"]["quantum"] > 0
                     row = {"label": spec, "model": name,
                            "circuit": cfg.get("circuit", "qufex_circuit") if quantum else "",
@@ -88,13 +164,17 @@ def main():
                            "entangle": cfg.get("entangle", True) if quantum else "",
                            "n_train": n, "seed": seed,
                            "trainable": res["params"]["trainable"], "quantum": res["params"]["quantum"],
+                           "mixer": res["params"]["mixer"], "hp": res["hp"],
+                           "sel_acc": sel.get("eval_acc", res["final"]["eval_acc"]),
+                           "val_acc": sel.get("val_acc", ""), "sel_step": sel.get("step", ""),
                            "final_acc": res["final"]["eval_acc"], "best_acc": res["best"]["acc"],
                            "final_train_acc": res["final"]["train_acc"],
                            "train_seconds": res["train_seconds"]}
                     writer.writerow(row)
                     f.flush()
-                    print(f"n={n:5d} seed={seed} {spec:45s} acc={row['final_acc']:.3f} "
-                          f"({row['train_seconds']:.0f}s)")
+                    print(f"n={n:5d} seed={seed} {spec:45s} acc={row['sel_acc']:.3f} "
+                          f"{row['hp']} ({row['train_seconds']:.0f}s)")
+    trials_f.close()
 
 
 if __name__ == "__main__":

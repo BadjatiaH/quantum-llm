@@ -37,14 +37,18 @@ class QuantumMixer(nn.Module):
         super().__init__()
         self.n_qubits = config.get("n_qubits", 8)
         self.qnode, weight_shapes = get_circuit(config)
+        self.native = config.get("device", "default.qubit") == "torch"
         init_scale = config.get("quantum_init_scale", 0.01)
         self.weights = nn.ParameterDict({
             k: nn.Parameter(torch.randn(*shape) * init_scale) for k, shape in weight_shapes.items()
         })
 
     def forward(self, angles):
-        # default.qubit simulates on CPU; gradients still flow end-to-end.
         dev, dtype = angles.device, angles.dtype
+        if self.native:  # built-in torch simulator: stays on the model's device (GPU)
+            out = self.qnode(angles.float(), **dict(self.weights.items()))
+            return torch.stack(list(out), dim=-1).to(dtype)
+        # PennyLane devices simulate on CPU; gradients still flow end-to-end.
         out = self.qnode(angles.float().cpu(), **{k: w.cpu() for k, w in self.weights.items()})
         out = torch.stack(list(out), dim=-1)
         return out.to(dev, dtype)

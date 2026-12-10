@@ -1,6 +1,7 @@
 # Proof-of-concept config: frozen MiniLM embeddings + head comparison on SST-2.
-# Sized for a 4 GB laptop GPU (RTX 2050): the GPU only runs the one-time
-# embedding pass; circuits (8 qubits) simulate on CPU, which is fast at this size.
+# Sized for a 4 GB laptop GPU (RTX 2050): MiniLM (22M params) embeds once and is
+# cached; the heads, including the 8-qubit circuits (built-in torch simulator,
+# 256 amplitudes per sample), then train on the GPU in a few MB.
 #
 # Used by scripts/run_poc.sh. Override anything with --set key=value.
 backbone: sentence-transformers/all-MiniLM-L6-v2
@@ -15,17 +16,20 @@ dataset:
   train_split: train
   eval_split: validation       # 872 labelled sentences, used only for final reporting
 n_eval: null
+n_val: 200                     # drawn from the train split, disjoint from the training subset;
+                               # used for checkpoint + LR selection, never the eval split
 
 circuit: qufex_circuit
 n_qubits: 8
 n_layers: 2                    # NOTE: qufex with 1 layer is provably a product circuit for <Z> readout
-device: default.qubit
+device: torch                  # built-in exact simulator on the GPU; default.qubit = PennyLane on CPU
 quantum_init_scale: 0.01
 
-epochs: 30
+steps: 500                     # same number of optimizer steps for every n_train (epochs would
+eval_every: 25                 # give n=16 only 30 steps and n=1024 1920)
 batch_size: 16
 lr: 0.001
-quantum_lr: 0.01
+mixer_lr: 0.01                 # applied to every mixer (quantum or classical); tuned by --tune
 weight_decay: 0.01
 dropout: 0.1
 cache_embeddings: true

@@ -149,3 +149,68 @@ def test_sweep_summarize_diagnose_pipeline(tmp_path):
     rep = json.load(open(tmp_path / "d.json"))[0]
     assert rep["entangle"] is False
     assert rep["meyer_wallach_trained"]["mean"] == pytest.approx(0.0, abs=1e-6)
+
+
+# ---------------------------------------------------------------------------
+# Built-in torch simulator, validation split, tuned sweep
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize("name", list(CIRCUIT_REGISTRY))
+@pytest.mark.parametrize("entangle", [True, False])
+def test_torch_sim_matches_pennylane(name, entangle):
+    cfg = {"circuit": name, "n_qubits": 4, "n_layers": 2, "entangle": entangle}
+    pl, shapes = get_circuit(cfg)
+    ts, _ = get_circuit({**cfg, "device": "torch"})
+    torch.manual_seed(1)
+    w = {k: (torch.rand(s, dtype=torch.float64) * 6.28).requires_grad_() for k, s in shapes.items()}
+    X = (torch.rand(9, 4, dtype=torch.float64) * 2 - 1) * torch.pi
+    a, b = torch.stack(list(pl(X, **w)), -1), torch.stack(list(ts(X, **w)), -1)
+    assert torch.allclose(a, b, atol=1e-10)
+    ga = torch.autograd.grad(a.sum(), list(w.values()))
+    gb = torch.autograd.grad(b.sum(), list(w.values()))
+    assert all(torch.allclose(x, y, atol=1e-10) for x, y in zip(ga, gb))
+    sa = get_circuit(cfg, measure="state")[0](X, **w)
+    sb = get_circuit({**cfg, "device": "torch"}, measure="state")[0](X, **w)
+    assert torch.allclose(sa, sb.to(sa.dtype), atol=1e-10)
+
+
+def test_disjoint_val_split():
+    from data import balanced_subsample, disjoint_val
+    labels = [i % 2 for i in range(500)]
+    tr = balanced_subsample(labels, 64, seed=3)
+    va = disjoint_val(labels, tr, 40, seed=3)
+    assert len(va) == 40 and not set(tr) & set(va)
+    assert sum(labels[i] for i in va) == 20
+
+
+def test_mixer_lr_applies_to_every_mixer():
+    from utils import param_groups
+    for name in ("quantum_head", "mlp_head", "fourier_sep_head"):
+        model = get_model({"model": name, "random_backbone": ENC, "n_qubits": 4, "n_layers": 1})
+        groups = param_groups(model, 1e-3, 1e-2)
+        assert len(groups) == 2 and groups[1]["lr"] == 1e-2
+        assert sum(p.numel() for p in groups[1]["params"]) == count_parameters(model)["mixer"] > 0
+
+
+def test_tuned_sweep_selects_on_val(tmp_path):
+    import csv
+    import subprocess
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    env = {**os.environ, "PYTHONPATH": root}
+    out, runs = tmp_path / "t.csv", tmp_path / "runs"
+    subprocess.run([sys.executable, "scripts/low_data_sweep.py", "--config", "configs/smoke_test.yaml",
+                    "--set", "steps=6", "eval_every=3", "n_val=32", "device=torch", f"output_dir={runs}",
+                    "--models", "linear_head", "quantum_head", "--n-train", "32", "--seeds", "0",
+                    "--tune", "lr=0.001,0.01", "mixer_lr=0.01,0.1", "--out", str(out)],
+                   cwd=root, env=env, check=True, capture_output=True)
+    rows = list(csv.DictReader(open(out)))
+    trials = list(csv.DictReader(open(tmp_path / "t.trials.csv")))
+    assert len(rows) == 2
+    assert sum(t["label"] == "linear_head" for t in trials) == 2   # no mixer: mixer_lr axis skipped
+    assert sum(t["label"] == "quantum_head" for t in trials) == 4
+    for r in rows:
+        mine = [t for t in trials if t["label"] == r["label"]]
+        assert float(r["val_acc"]) == max(float(t["val_acc"]) for t in mine)
+    assert (runs / "quantum_head_n32_s0.pt").exists()
+    subprocess.run([sys.executable, "scripts/summarize.py", str(out), "--out", str(tmp_path / "s")],
+                   cwd=root, env=env, check=True, capture_output=True)
+    assert "best classical" in (tmp_path / "s.md").read_text()

@@ -16,7 +16,7 @@ from torch.utils.data import DataLoader, TensorDataset
 
 from data import load_lm_blocks
 from models import count_parameters, get_model
-from utils import cli, param_groups, pick_device, save_json, set_seed
+from utils import cli, mixer_lr, param_groups, pick_device, save_json, set_seed
 
 
 @torch.no_grad()
@@ -50,7 +50,7 @@ def run(config):
     ppl_before = perplexity(model, eval_loader, device)
     print(f"eval perplexity before: {ppl_before:.3f}")
 
-    opt = torch.optim.AdamW(param_groups(model, config.get("lr", 1e-3), config.get("quantum_lr"),
+    opt = torch.optim.AdamW(param_groups(model, config.get("lr", 1e-3), mixer_lr(config),
                                          config.get("weight_decay", 0.0)))
     max_steps, step, t0 = config.get("max_steps", 200), 0, time.time()
     log_every = config.get("log_every", 10)

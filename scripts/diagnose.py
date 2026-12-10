@@ -124,7 +124,7 @@ def analyze_run(json_path, max_points=2000):
     r2_sep = separable_r2(angles, outs, max_frequency(config))
     report = {
         "run": json_path,
-        "eval_acc": result["final"]["eval_acc"],
+        "eval_acc": (result.get("selected") or result["final"])["eval_acc"],
         "entangle": config.get("entangle", True),
         "angle_saturation_frac": float((angles.abs() > 0.9 * np.pi).float().mean()),
         "angle_std_per_qubit": [round(float(x), 3) for x in angles.std(0)],
@@ -142,11 +142,12 @@ def analyze_run(json_path, max_points=2000):
 # ---------------------------------------------------------------------------
 # 2. Trainability scan
 # ---------------------------------------------------------------------------
-def grad_variance(circuit, n_qubits, n_layers, n_samples=200, seed=0):
+def grad_variance(circuit, n_qubits, n_layers, n_samples=200, seed=0, device="torch"):
     """Mean over all circuit parameters of Var[d C / d theta], where
     C = mean_i <Z_i> (the head reads every qubit), over random weights and inputs."""
     torch.manual_seed(seed)
-    qnode, shapes = get_circuit({"circuit": circuit, "n_qubits": n_qubits, "n_layers": n_layers})
+    qnode, shapes = get_circuit({"circuit": circuit, "n_qubits": n_qubits, "n_layers": n_layers,
+                                 "device": device})
     grads = []
     for _ in range(n_samples):
         w = {k: (torch.rand(s) * 2 * torch.pi).requires_grad_() for k, s in sorted(shapes.items())}
@@ -164,7 +165,7 @@ def scan(args):
             for n in args.qubits:
                 if c == "qufex_circuit" and n % 2:
                     continue
-                v = grad_variance(c, n, L, args.samples)
+                v = grad_variance(c, n, L, args.samples, device=args.device)
                 rows.append({"circuit": c, "n_layers": L, "n_qubits": n, "grad_var": v})
                 print(f"{c:22s} L={L} n={n:2d}  mean Var[dC/dtheta] = {v:.3e}")
     os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
@@ -203,6 +204,7 @@ def main():
     s.add_argument("--qubits", nargs="+", type=int, default=[2, 4, 6, 8, 10])
     s.add_argument("--layers", nargs="+", type=int, default=[1, 2, 4])
     s.add_argument("--samples", type=int, default=200)
+    s.add_argument("--device", default="torch", help="torch (built-in, fast) or a PennyLane device")
     s.add_argument("--out", default="results/grad_scan.csv")
     args = p.parse_args()
 

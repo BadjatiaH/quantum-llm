@@ -5,6 +5,17 @@
 
 With a frozen backbone (the default) sentence embeddings are computed once and
 cached on disk, so head training is fast and a sweep over heads reuses them.
+
+Training length: ``steps`` (optimizer steps, same for every n_train) or, if
+unset, ``epochs``. With ``epochs`` a 16-example run gets 1 step per epoch and a
+1024-example run 64, so small-n models are simply undertrained; use ``steps``
+for low-data sweeps.
+
+Model selection: with ``n_val`` set, a validation set is drawn from the training
+split (disjoint from the training subset). The reported ``selected`` metrics are
+the eval accuracy at the checkpoint with the best *validation* accuracy, so the
+eval split is never used for any choice. ``best`` (max eval acc over training)
+is kept only for reference: it is optimistically biased.
 """
 import hashlib
 import json
@@ -17,7 +28,7 @@ from torch.utils.data import DataLoader, TensorDataset
 
 from data import load_classification
 from models import count_parameters, get_model
-from utils import cli, param_groups, pick_device, save_json, set_seed
+from utils import cli, mixer_lr, param_groups, pick_device, save_json, set_seed
 
 
 @torch.no_grad()
@@ -29,8 +40,9 @@ def encode_all(model, ids, mask, device, batch_size=64):
 
 
 def _cache_key(config, split):
-    keys = ("backbone", "random_backbone", "dataset", "synthetic", "max_length", "pooling",
-            "n_train", "n_eval", "seed")
+    keys = ["backbone", "random_backbone", "dataset", "synthetic", "max_length", "pooling", "n_eval"]
+    if split != "eval" or config.get("synthetic"):  # the eval set doesn't depend on n_train/seed
+        keys += ["n_train", "n_val", "seed"]
     blob = json.dumps({k: config.get(k) for k in keys} | {"split": split}, sort_keys=True, default=str)
     return hashlib.sha1(blob.encode()).hexdigest()[:16]
 
@@ -38,7 +50,7 @@ def _cache_key(config, split):
 def get_features(model, data, config, device):
     cache_dir = config.get("cache_dir", "cache/embeddings")
     out = {}
-    for split in ("train", "eval"):
+    for split in [k for k in ("train", "eval", "val") if k in data]:
         path = os.path.join(cache_dir, _cache_key(config, split) + ".pt")
         if config.get("use_cache", True) and os.path.exists(path):
             out[split] = torch.load(path)
@@ -63,6 +75,10 @@ def evaluate(fn, loader, device):
     return {"acc": correct / total, "loss": loss_sum / total}
 
 
+def _head_state(model):
+    return {k: v.detach().cpu().clone() for k, v in model.state_dict().items() if not k.startswith("backbone.")}
+
+
 def run(config):
     set_seed(config.get("seed", 0))
     device = pick_device(config)
@@ -79,25 +95,29 @@ def run(config):
     params = count_parameters(model)
 
     cached = model.backbone_frozen and config.get("cache_embeddings", True)
+    splits = [k for k in ("train", "eval", "val") if k in data]
     if cached:
         feats = get_features(model, data, config, device)
-        train_ds = TensorDataset(feats["train"], data["train"][2])
-        eval_ds = TensorDataset(feats["eval"], data["eval"][2])
+        ds = {k: TensorDataset(feats[k], data[k][2]) for k in splits}
         fn = model.head
     else:
-        train_ds = TensorDataset(*data["train"])
-        eval_ds = TensorDataset(*data["eval"])
+        ds = {k: TensorDataset(*data[k]) for k in splits}
         fn = model
 
     bs = config.get("batch_size", 16)
-    train_loader = DataLoader(train_ds, batch_size=bs, shuffle=True)
-    eval_loader = DataLoader(eval_ds, batch_size=config.get("eval_batch_size", 64))
+    train_loader = DataLoader(ds["train"], batch_size=bs, shuffle=True)
+    ebs = config.get("eval_batch_size", 256)
+    loaders = {k: DataLoader(ds[k], batch_size=ebs) for k in splits}
 
-    opt = torch.optim.AdamW(param_groups(model, config.get("lr", 1e-3), config.get("quantum_lr"),
+    opt = torch.optim.AdamW(param_groups(model, config.get("lr", 1e-3), mixer_lr(config),
                                          config.get("weight_decay", 0.01)))
-    history, best = [], {"acc": -1.0}
-    t0 = time.time()
-    for epoch in range(1, config.get("epochs", 20) + 1):
+    per_epoch = len(train_loader)
+    total = config.get("steps") or config.get("epochs", 20) * per_epoch
+    eval_every = config.get("eval_every") or (max(1, total // 20) if config.get("steps") else per_epoch)
+
+    history, best, selected, selected_state = [], {"acc": -1.0}, None, None
+    step, t0 = 0, time.time()
+    while step < total:
         model.train()
         if cached:
             model.backbone.eval()
@@ -106,29 +126,44 @@ def run(config):
             opt.zero_grad()
             loss.backward()
             opt.step()
-        model.eval()
-        metrics = {"epoch": epoch, **{f"eval_{k}": v for k, v in evaluate(fn, eval_loader, device).items()},
-                   **{f"train_{k}": v for k, v in evaluate(fn, train_loader, device).items()}}
-        history.append(metrics)
-        if metrics["eval_acc"] > best["acc"]:
-            best = {"acc": metrics["eval_acc"], "epoch": epoch}
-        if config.get("verbose", True):
-            print(f"[{config['model']}] epoch {epoch:3d}  train_acc {metrics['train_acc']:.3f}  "
-                  f"eval_acc {metrics['eval_acc']:.3f}  eval_loss {metrics['eval_loss']:.4f}")
+            step += 1
+            if step % eval_every and step != total:
+                continue
+            model.eval()
+            metrics = {"step": step, "epoch": round(step / per_epoch, 2)}
+            for k in splits:
+                metrics.update({f"{k}_{m}": v for m, v in evaluate(fn, loaders[k], device).items()})
+            history.append(metrics)
+            if metrics["eval_acc"] > best["acc"]:
+                best = {"acc": metrics["eval_acc"], "step": step}
+            if "val" in splits and (selected is None or metrics["val_acc"] >= selected["val_acc"]):
+                selected = {"step": step, "val_acc": metrics["val_acc"], "val_loss": metrics["val_loss"],
+                            "eval_acc": metrics["eval_acc"]}
+                selected_state = _head_state(model)
+            if config.get("verbose", True):
+                v = f"  val_acc {metrics['val_acc']:.3f}" if "val" in splits else ""
+                print(f"[{config['model']}] step {step:5d}  train_acc {metrics['train_acc']:.3f}{v}  "
+                      f"eval_acc {metrics['eval_acc']:.3f}  eval_loss {metrics['eval_loss']:.4f}")
+            model.train()
+            if cached:
+                model.backbone.eval()
+            if step >= total:
+                break
 
-    result = {"config": config, "params": params, "best": best, "final": history[-1],
+    result = {"config": config, "params": params, "best": best, "final": history[-1], "selected": selected,
               "history": history, "train_seconds": round(time.time() - t0, 2)}
     out_dir = config.get("output_dir")
     if out_dir:
         stem = f"{config.get('run_name', config['model'])}_n{config.get('n_train')}_s{config.get('seed', 0)}"
         save_json(result, os.path.join(out_dir, stem + ".json"))
         # Save only the trained (non-backbone) weights; diagnose.py reloads them.
-        head_state = {k: v.cpu() for k, v in model.state_dict().items() if not k.startswith("backbone.")}
-        torch.save(head_state, os.path.join(out_dir, stem + ".pt"))
+        # With a validation set these are the selected (best-val) checkpoint.
+        torch.save(selected_state or _head_state(model), os.path.join(out_dir, stem + ".pt"))
         result["weights_path"] = os.path.join(out_dir, stem + ".pt")
     return result
 
 
 if __name__ == "__main__":
     res = run(cli(__doc__))
-    print(json.dumps({"params": res["params"], "best": res["best"], "final_eval_acc": res["final"]["eval_acc"]}, indent=2))
+    print(json.dumps({"params": res["params"], "selected": res["selected"],
+                      "final_eval_acc": res["final"]["eval_acc"]}, indent=2))

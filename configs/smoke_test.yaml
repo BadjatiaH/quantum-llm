@@ -19,5 +19,5 @@ n_layers: 2
 epochs: 5
 batch_size: 16
 lr: 0.003
-quantum_lr: 0.03
+mixer_lr: 0.03
 use_cache: false

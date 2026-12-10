@@ -25,12 +25,24 @@ def balanced_subsample(labels, n_total, seed):
     return idx
 
 
+def disjoint_val(labels, train_idx, n_val, seed):
+    """Class-balanced validation indices drawn from the training split, disjoint
+    from the training subset. Used for model/LR selection so the reported eval
+    split is never looked at during selection."""
+    taken = set(train_idx)
+    rest = [i for i in range(len(labels)) if i not in taken]
+    sub = balanced_subsample([labels[i] for i in rest], n_val, seed + 100_003)
+    return [rest[j] for j in sub]
+
+
 def load_classification(config, tokenizer=None):
-    """Return dict(train=(input_ids, attention_mask, labels), eval=(...), n_classes)."""
+    """Return dict(train=(input_ids, attention_mask, labels), eval=(...), n_classes)
+    plus ``val`` (same format) when ``n_val`` is set."""
     if config.get("synthetic"):
         spec = dict(config["synthetic"])
         if config.get("n_train"):
             spec["n_train"] = config["n_train"]
+        spec.setdefault("n_val", config.get("n_val"))
         return _synthetic_classification(spec, config.get("seed", 0))
 
     from datasets import load_dataset
@@ -39,11 +51,16 @@ def load_classification(config, tokenizer=None):
     ds = load_dataset(d.get("name", "stanfordnlp/sst2"), d.get("subset"))
     text_f, label_f = d.get("text_field", "sentence"), d.get("label_field", "label")
     out = {}
-    for split_key, split, n in (("train", d.get("train_split", "train"), config.get("n_train")),
-                                ("eval", d.get("eval_split", "validation"), config.get("n_eval"))):
-        part = ds[split]
-        idx = balanced_subsample(part[label_f], n, config.get("seed", 0))
-        part = part.select(idx)
+    seed = config.get("seed", 0)
+    train_split, eval_split = d.get("train_split", "train"), d.get("eval_split", "validation")
+    train_labels = ds[train_split][label_f]
+    train_idx = balanced_subsample(train_labels, config.get("n_train"), seed)
+    splits = [("train", train_split, train_idx),
+              ("eval", eval_split, balanced_subsample(ds[eval_split][label_f], config.get("n_eval"), 0))]
+    if config.get("n_val"):
+        splits.append(("val", train_split, disjoint_val(train_labels, train_idx, config["n_val"], seed)))
+    for split_key, split, idx in splits:
+        part = ds[split].select(idx)
         enc = tokenizer(part[text_f], padding="max_length", truncation=True,
                         max_length=config.get("max_length", 64), return_tensors="pt")
         out[split_key] = (enc["input_ids"], enc["attention_mask"], torch.tensor(part[label_f]))
@@ -63,7 +80,10 @@ def _synthetic_classification(spec, seed):
         ids[labels == 1, pos[labels == 1]] = 1
         return ids, torch.ones_like(ids), labels
 
-    return {"train": make(spec.get("n_train", 64)), "eval": make(spec.get("n_eval", 64)), "n_classes": 2}
+    out = {"train": make(spec.get("n_train", 64)), "eval": make(spec.get("n_eval", 64)), "n_classes": 2}
+    if spec.get("n_val"):
+        out["val"] = make(spec["n_val"])
+    return out
 
 
 # ---------------------------------------------------------------------------

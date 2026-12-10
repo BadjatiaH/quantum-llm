@@ -31,6 +31,8 @@ def make_device(n_qubits, device="default.qubit", shots=None):
     """Build a PennyLane device.
 
     ``device`` examples:
+        torch              built-in PyTorch statevector sim (circuits/torch_sim.py):
+                           exact, backprop, runs on the GPU; not a PennyLane device
         default.qubit      exact statevector sim, supports backprop (default)
         lightning.qubit    faster C++ sim, use diff_method='adjoint'
         ionq.simulator     IonQ cloud sim (pip install pennylane-ionq, set IONQ_API_KEY)
@@ -53,12 +55,18 @@ def get_circuit(config, measure="expval"):
     n_qubits = config.get("n_qubits", 8)
     n_layers = config.get("n_layers", 1)
     device = config.get("device", "default.qubit")
+    ops, weight_shapes = CIRCUIT_REGISTRY[name](n_qubits, n_layers, entangle=config.get("entangle", True))
+
+    if device == "torch":
+        if config.get("shots") and measure != "state":
+            raise ValueError("device=torch is exact (no shots); use default.qubit for finite shots")
+        from circuits.torch_sim import TorchQNode
+        return TorchQNode(ops, n_qubits, measure), weight_shapes
+
     shots = None if measure == "state" else config.get("shots")
     diff_method = config.get("diff_method") or (
         "backprop" if device == "default.qubit" and shots is None else "parameter-shift"
     )
-
-    ops, weight_shapes = CIRCUIT_REGISTRY[name](n_qubits, n_layers, entangle=config.get("entangle", True))
 
     if measure == "state":
         def circuit(inputs, **weights):

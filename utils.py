@@ -45,16 +45,26 @@ def pick_device(config):
     return torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 
-def param_groups(model, lr, quantum_lr=None, weight_decay=0.0):
-    """Separate learning rate for circuit weights (they often want a larger one)."""
-    q, c = [], []
+def param_groups(model, lr, mixer_lr=None, weight_decay=0.0):
+    """Two learning rates: one for the mixer (circuit weights *or* its classical
+    stand-in), one for everything else (compressor, output layer, adapters).
+
+    Every mixer gets the same rule, so a quantum-vs-classical comparison is not
+    confounded by the circuit alone getting a 10x larger learning rate.
+    """
+    m, c = [], []
     for n, p in model.named_parameters():
         if p.requires_grad:
-            (q if "mixer.weights" in n else c).append(p)
+            (m if ".mixer." in f".{n}" else c).append(p)
     groups = [{"params": c, "lr": lr, "weight_decay": weight_decay}]
-    if q:
-        groups.append({"params": q, "lr": quantum_lr or lr, "weight_decay": 0.0})
+    if m:
+        groups.append({"params": m, "lr": mixer_lr or lr, "weight_decay": 0.0})
     return groups
+
+
+def mixer_lr(config):
+    """``mixer_lr`` (``quantum_lr`` is accepted as the old name)."""
+    return config.get("mixer_lr", config.get("quantum_lr"))
 
 
 def save_json(obj, path):

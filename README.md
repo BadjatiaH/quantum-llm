@@ -99,20 +99,49 @@ evaluation-only in practice.
 
 ## Proof of concept: how big is the advantage, and why?
 
-`scripts/run_poc.sh` runs the whole study in four stages (config: `configs/poc_sst2.yaml`).
-It fits a 4 GB laptop GPU such as an RTX 2050: the GPU only computes the MiniLM
-embeddings once, and the 8-qubit circuits simulate quickly on the CPU.
+`scripts/run_poc.sh` runs the whole study in stages (config: `configs/poc_sst2.yaml`).
+It fits a 4 GB laptop GPU such as an RTX 2050: MiniLM embeddings are computed once
+and cached, and the heads, including the 8-qubit circuits, train on the GPU with
+the built-in torch simulator (`device: torch`, `circuits/torch_sim.py`). That
+simulator runs the same circuit definitions, matches PennyLane to 1e-10
+(`tests/test_torch_sim_matches_pennylane`), and is about 2× faster even on CPU.
 
 ```bash
-bash scripts/run_poc.sh 1   # pilot, 1 seed: checks everything works (minutes)
-bash scripts/run_poc.sh 2   # main sweep, 5 seeds × 6 data sizes (hours; --resume safe)
-bash scripts/run_poc.sh 3   # mechanism: depth, circuit, entanglement, width variants
+bash scripts/run_poc.sh 0   # timing: one run of each head at n=1024 (multiply out to plan)
+bash scripts/run_poc.sh 1   # pilot, 1 seed, no tuning: checks everything works (minutes)
+bash scripts/run_poc.sh 2   # main sweep, 5 seeds × 6 data sizes, tuned LRs (hours; resumable)
+bash scripts/run_poc.sh 3   # mechanism: depth, circuit, entanglement, width, init variants
 bash scripts/run_poc.sh 4   # diagnostics on saved runs + trainability scan
 ```
 
-`scripts/summarize.py` reports mean ± std per model and data size, and the
-quantum − classical difference paired by seed (same training subset), with
-win counts and p-values, plus a plot of accuracy vs. training-set size.
+#### Protocol (what keeps the comparison fair)
+
+- **Same training budget.** `steps: 500` for every `n_train`. With epochs instead,
+  a 16-example run gets 30 optimizer steps and a 1024-example run 1920, so small-n
+  results mostly measure who converges fastest.
+- **Same learning-rate rule.** `mixer_lr` applies to every mixer (circuit weights *or*
+  the MLP/Fourier/linear stand-in), not only to the circuit. Before this change only
+  the circuit got the 10× rate, which can look like a low-data "quantum advantage".
+- **Selection on a held-out validation split.** `n_val: 200` examples are drawn from
+  SST-2 *train*, disjoint from the training subset. Checkpoint (early stopping) and
+  `--tune` grid choices use validation accuracy only; SST-2 *validation* (872, fixed
+  across seeds) is the reported test set. The reported metric is `sel_acc`.
+  Caveat: 200 validation labels is more data than n=16 itself, so this is an
+  idealised low-data setting. It is the same for every model, so comparisons are fair.
+- **Strongest baseline.** The summary's headline compares each quantum model with the
+  *best* classical model at each `n_train`, paired by seed.
+
+`scripts/summarize.py` reports mean ± std per model and data size, the headline
+quantum − best-classical difference, and every pairwise quantum − classical
+difference paired by seed (same training subset), with win counts and p-values,
+plus a plot of accuracy vs. training-set size. `<out>.trials.csv` lists every tuning
+trial, so you can see how sensitive each model is to its learning rate.
+
+> **Known init issue (QuFeX).** The H+RZ encoding puts each qubit on the equator,
+> so with `quantum_init_scale: 0.01` every ⟨Z⟩ ≈ 0 at init (output std ≈ 0.008, vs
+> ≈ 0.46 for QB-Net). The head starts almost dead and relies on `mixer_lr` to escape,
+> which makes its results sensitive to the LR and init. Stage 3 includes
+> `quantum_head@quantum_init_scale=1.0` to measure this.
 
 ### Reading the results
 
@@ -147,20 +176,20 @@ win counts and p-values, plus a plot of accuracy vs. training-set size.
 
 - **Classical simulability.** Up to about 30 qubits the circuit can be simulated
   exactly, so the claim is about inductive bias and parameter efficiency, not speedup.
-- **Baselines.** Always report `mlp_head`, `linear_mixer_head` and
+- **Baselines.** Always report `mlp_head`, `fourier_head` and
   `compress_only_head` alongside `quantum_head`, over several seeds, with mean ± std.
-  Also tune the baselines' learning rates as carefully as the quantum one's.
+  Tune every model with the same grid (`--tune`), selected on validation only.
 - **Compression does a lot of the work.** D → n_qubits is a big squeeze. The
   `compress_only` ablation measures that directly.
 - **Noise and shots.** Add `shots=1000` (and a noisy device such as `default.mixed`)
   to show robustness before moving to hardware.
 - **Trainability.** Deeper and wider circuits run into barren plateaus. Start with
-  4–8 qubits and 1–2 layers, and use a separate `quantum_lr` (often about 10× the classical lr).
+  4–8 qubits and 1–2 layers, and use a separate `mixer_lr` (often about 10× the classical lr). It applies to every mixer, quantum or classical, so the comparison stays fair; `--tune` selects it per model on the validation split.
 
 ## Layout
 
 ```
-circuits/        circuit registry + definitions
+circuits/        circuit registry + definitions; torch_sim.py (built-in GPU simulator)
 models/          backbone loading, quantum layers/mixers, heads, adapter LM, registry
 data.py          HF datasets, balanced low-data subsampling, synthetic offline data
 train_classifier.py, train_lm.py

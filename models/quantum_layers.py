@@ -289,7 +289,8 @@ class BottleneckAdapter(nn.Module):
         self.gate = nn.Parameter(torch.full((d_model,), float(config.get("gate_init", 0.0))))
 
     def forward(self, x):
-        return x + self.gate * self.net(x)
+        out = self.net(x.to(self.gate.dtype))  # adapter stays fp32 under an fp16/bf16 backbone
+        return x + (self.gate * out).to(x.dtype)
 
 
 class QuantumBottleneck(nn.Module):
@@ -312,7 +313,7 @@ class QuantumBottleneck(nn.Module):
 
     def forward(self, x):
         shape = x.shape
-        flat = x.reshape(-1, shape[-1])  # [N, D], N = B*T for per-token use
+        flat = x.reshape(-1, shape[-1]).to(self.gate.dtype)  # [N, D], N = B*T; fp32 under fp16 backbones
         try:
             q = self.mixer(self.compress(flat))
         except Exception as e:  # opt-in, like the U-Net bottleneck's fallback
@@ -322,4 +323,4 @@ class QuantumBottleneck(nn.Module):
             warnings.warn(f"[QuantumBottleneck] mixer failed (#{self.fallback_count}): {e!r}")
             return x
         out = self.expand(q).reshape(shape)
-        return x + self.gate * out
+        return x + (self.gate * out).to(x.dtype)

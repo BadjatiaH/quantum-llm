@@ -352,3 +352,35 @@ def test_lm_sweep_summarize_diagnose(tmp_path):
     sur = rep["adapters"][0]["fourier_surrogate"]
     assert rep["task"] == "lm" and sur["oracle"]["r2_mean"] > 0.999
     assert sur["oracle"]["eval_loss"] == pytest.approx(rep["eval_loss"], abs=1e-4)
+
+
+# ---------------------------------------------------------------------------
+# Regression tests for the audit fixes
+# ---------------------------------------------------------------------------
+def test_frozen_backbones_stay_in_eval_mode():
+    clf = get_model({"model": "quantum_head", "random_backbone": ENC, "n_qubits": 4, "device": "torch"}).train()
+    assert not clf.backbone.training and clf.compress.training
+    lm = get_model({"model": "quantum_adapter_lm", "random_backbone": DEC, "n_qubits": 4, "device": "torch"}).train()
+    assert not lm.lm.training and lm.adapters.training
+
+
+@pytest.mark.parametrize("name", ["quantum_adapter_lm", "bottleneck_adapter_lm"])
+def test_adapters_under_half_precision_backbone(name):
+    model = get_model({"model": name, "random_backbone": DEC, "n_qubits": 4, "device": "torch", "gate_init": 0.1})
+    model.lm.to(torch.bfloat16)
+    ids = torch.randint(0, 50, (2, 6))
+    out = model(ids, labels=ids)
+    out.loss.backward()
+    assert all(p.dtype == torch.float32 for p in model.adapters.parameters())
+    assert model.adapters[0].gate.grad is not None
+
+
+def test_finite_shots_still_trainable():
+    import warnings
+    qnode, shapes = get_circuit({"circuit": "qbnet_circuit", "n_qubits": 3, "n_layers": 1, "shots": 500})
+    w = {k: torch.rand(s, requires_grad=True) for k, s in shapes.items()}
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", DeprecationWarning)
+        out = torch.stack(list(qnode(torch.rand(4, 3), **w)), -1)
+    out.sum().backward()
+    assert w["weights"].grad.abs().sum() > 0

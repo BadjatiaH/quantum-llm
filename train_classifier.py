@@ -53,7 +53,7 @@ def get_features(model, data, config, device):
     for split in [k for k in ("train", "eval", "val") if k in data]:
         path = os.path.join(cache_dir, _cache_key(config, split) + ".pt")
         if config.get("use_cache", True) and os.path.exists(path):
-            out[split] = torch.load(path)
+            out[split] = torch.load(path, weights_only=True)
             continue
         ids, mask, _ = data[split]
         out[split] = encode_all(model, ids, mask, device, config.get("encode_batch_size", 64))
@@ -82,7 +82,6 @@ def _head_state(model):
 def run_sklearn(config):
     """IonQ-style classical baselines: scikit-learn on the full frozen embedding.
     C is chosen on the validation split (``sk_C_grid``); without one, ``sk_C``."""
-    import numpy as np
     from sklearn.linear_model import LogisticRegression
     from sklearn.svm import SVC
 
@@ -173,9 +172,7 @@ def run(config):
     history, best, selected, selected_state = [], {"acc": -1.0}, None, None
     step, t0 = 0, time.time()
     while step < total:
-        model.train()
-        if cached:
-            model.backbone.eval()
+        model.train()  # keeps a frozen backbone in eval mode (see _FrozenEncoderClassifier.train)
         for *xs, y in train_loader:
             loss = nn.functional.cross_entropy(fn(*[x.to(device) for x in xs]), y.to(device))
             reg = model.penalty() if hasattr(model, "penalty") else None
@@ -203,8 +200,6 @@ def run(config):
                 print(f"[{config['model']}] step {step:5d}  train_acc {metrics['train_acc']:.3f}{v}  "
                       f"eval_acc {metrics['eval_acc']:.3f}  eval_loss {metrics['eval_loss']:.4f}")
             model.train()
-            if cached:
-                model.backbone.eval()
             if step >= total:
                 break
 

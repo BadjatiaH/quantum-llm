@@ -16,7 +16,11 @@ from models.quantum_layers import BottleneckAdapter, QuantumBottleneck, mixer_pe
 
 
 class AdapterLM(nn.Module):
-    """Set ``mixer`` in the config: quantum | mlp | linear | identity."""
+    """Frozen causal LM + residual adapters after its last ``adapter_layers`` blocks.
+
+    Config: ``mixer`` (quantum | mlp | linear | fourier | identity) for the
+    compress -> mixer -> expand adapter, or ``adapter_type: bottleneck`` for a
+    standard adapter without the n_qubits squeeze."""
 
     def __init__(self, config=None):
         super().__init__()
@@ -45,6 +49,13 @@ class AdapterLM(nn.Module):
                 return (adapter(output[0]),) + tuple(output[1:])
             return adapter(output)
         return hook
+
+    def train(self, mode=True):
+        """The frozen LM stays in eval mode (no dropout); only the adapters train."""
+        super().train(mode)
+        if not self.config.get("unfreeze_last_n", 0):
+            self.lm.eval()
+        return self
 
     def forward(self, input_ids, attention_mask=None, labels=None):
         return self.lm(input_ids=input_ids, attention_mask=attention_mask, labels=labels)

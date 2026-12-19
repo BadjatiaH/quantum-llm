@@ -1,6 +1,7 @@
-# Frozen SmolLM2-135M with per-token quantum adapters in its last block(s).
-# Swap backbone for Qwen/Qwen2.5-0.5B, gpt2, EleutherAI/pythia-160m, etc.
-model: quantum_adapter_lm      # quantum_adapter_lm | mlp_adapter_lm | compress_only_adapter_lm
+# One run: frozen SmolLM2-135M with per-token quantum adapters in its last block(s).
+# Same protocol as the study (configs/poc_lm.yaml). Swap backbone for
+# Qwen/Qwen2.5-0.5B, gpt2, EleutherAI/pythia-160m, etc.
+model: quantum_adapter_lm      # any *_adapter_lm in models/__init__.py, e.g. bottleneck_adapter_lm
 backbone: HuggingFaceTB/SmolLM2-135M
 
 dataset:
@@ -9,8 +10,9 @@ dataset:
 # text_file: data/my_corpus.txt   # use a local corpus instead (domain adaptation)
 
 block_size: 128
-max_train_blocks: 512          # keep small: each token runs a circuit
-max_eval_blocks: 32
+n_train: 512                   # training blocks, random per seed; each token runs a circuit
+n_val: 32                      # WikiText validation: checkpoint selection
+max_eval_blocks: 32            # WikiText test: the reported number
 
 adapter_layers: 1              # adapt the last N transformer blocks
 gate_init: 0.0                 # zero-gated: starts identical to the base model
@@ -18,11 +20,13 @@ gate_init: 0.0                 # zero-gated: starts identical to the base model
 circuit: qufex_circuit
 n_qubits: 8
 n_layers: 2
-device: default.qubit
+device: torch                  # built-in GPU simulator; default.qubit for PennyLane
 shots: null
+# torch_dtype: float16         # halves backbone memory; adapters stay fp32
 
 batch_size: 4
-max_steps: 300
+steps: 300
+eval_every: 50
 lr: 0.0005
 mixer_lr: 0.01
 log_every: 10

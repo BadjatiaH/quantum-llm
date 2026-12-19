@@ -146,7 +146,7 @@ def _lm_token_ids(config, tokenizer):
     path = os.path.join(config.get("token_cache_dir", "cache/lm_tokens"),
                         hashlib.sha1(key.encode()).hexdigest()[:16] + ".pt")
     if config.get("use_cache", True) and os.path.exists(path):
-        return torch.load(path)
+        return torch.load(path, weights_only=True)
 
     if config.get("text_file"):
         with open(config["text_file"], encoding="utf-8") as f:

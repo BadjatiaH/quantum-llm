@@ -95,7 +95,6 @@ def effective_rank(x):
 # 1. Trained-model analysis
 # ---------------------------------------------------------------------------
 def analyze_run(json_path, max_points=2000):
-    from circuits import max_frequency
     from data import load_classification
     from models import get_model
     from train_classifier import get_features
@@ -113,7 +112,7 @@ def analyze_run(json_path, max_points=2000):
     data = load_classification(config, tokenizer)
     set_seed(config.get("seed", 0))  # same init as training (matters for random test backbones)
     model = get_model(config).to(device)
-    missing, unexpected = model.load_state_dict(torch.load(weights_path), strict=False)
+    missing, unexpected = model.load_state_dict(torch.load(weights_path, weights_only=True), strict=False)
     missing = [m for m in missing if not m.startswith("backbone.")]
     if missing or unexpected:
         raise RuntimeError(f"weights mismatch: missing={missing} unexpected={unexpected}")
@@ -123,37 +122,20 @@ def analyze_run(json_path, max_points=2000):
         raise SystemExit("diagnose run: this model has no quantum mixer")
 
     feats = get_features(model, data, config, device)["eval"][:max_points].to(device)
-    n = config.get("n_qubits", 8)
     with torch.no_grad():
         angles = model.compress(feats).float().cpu()
-        outs = model.mixer(angles).float()
-        weights = {k: w.detach().cpu() for k, w in model.mixer.weights.items()}
-
-        state_qnode, shapes = get_circuit(config, measure="state")
-        q_trained = meyer_wallach(state_qnode(angles, **weights), n)
-        rand_w = {k: torch.rand(s) * 2 * torch.pi for k, s in shapes.items()}
-        q_random = meyer_wallach(state_qnode(angles, **rand_w), n)
-
+        outs, stats = circuit_stats(model.mixer, config, angles)
         W = model.fc.weight.detach().cpu()                       # [classes, n_qubits]
         contrib = W.abs().sum(0) * outs.std(0)
         contrib = contrib / contrib.sum().clamp(min=1e-12)
 
-    r2_sep = separable_r2(angles, outs, max_frequency(config))
     surrogate = fourier_surrogate(model, config, feats, get_features(model, data, config, device)["train"],
                                   data["eval"][2][:max_points], device)
     report = {
         "run": json_path,
         "eval_acc": (result.get("selected") or result["final"])["eval_acc"],
-        "entangle": config.get("entangle", True),
-        "angle_saturation_frac": float((angles.abs() > 0.9 * np.pi).float().mean()),
-        "angle_std_per_qubit": [round(float(x), 3) for x in angles.std(0)],
-        "output_std_per_qubit": [round(float(x), 3) for x in outs.std(0)],
-        "output_effective_rank": round(effective_rank(outs), 3),
+        **stats,
         "qubit_contribution_share": [round(float(x), 3) for x in contrib],
-        "meyer_wallach_trained": {"mean": float(q_trained.mean()), "std": float(q_trained.std())},
-        "meyer_wallach_random_weights": {"mean": float(q_random.mean()), "std": float(q_random.std())},
-        "separable_r2_per_qubit": [round(float(x), 4) for x in r2_sep],
-        "interaction_share": round(float(1 - np.mean(r2_sep)), 4),
         "fourier_surrogate": surrogate,
     }
     return report
@@ -180,8 +162,7 @@ def fourier_surrogate(model, config, eval_feats, train_feats, eval_labels, devic
             "data": model.compress(train_feats.to(device)).cpu()}
     out = {"n_features": n_feat}
     for name, a_fit in fits.items():
-        A = phi(a_fit)  # min-norm least squares; gelsy (QR) is much faster than SVD here
-        coef = torch.linalg.lstsq(A, circuit(a_fit), driver="gelsy" if len(A) > A.shape[1] else "gelsd").solution
+        coef = fit_surrogate(basis, circuit, a_fit)
         y_hat = phi(a_eval) @ coef
         r2 = 1 - ((y_hat - y_eval) ** 2).sum(0) / ((y_eval - y_eval.mean(0)) ** 2).sum(0).clamp(min=1e-12)
         pred = model.fc(y_hat.to(device).float()).argmax(-1).cpu()
@@ -205,7 +186,9 @@ class SurrogateMixer(torch.nn.Module):
 
 
 def fit_surrogate(basis, circuit, a_fit):
-    A = basis.tensor_features(a_fit.cpu().float()).double()   # min-norm least squares
+    """Least-squares coefficients of the circuit's outputs in its exact Fourier basis
+    (min-norm when underdetermined; gelsy (QR) is much faster than SVD when not)."""
+    A = basis.tensor_features(a_fit.cpu().float()).double()
     return torch.linalg.lstsq(A, circuit(a_fit), driver="gelsy" if len(A) > A.shape[1] else "gelsd").solution
 
 
@@ -213,7 +196,9 @@ def circuit_stats(mixer, config, angles):
     """Entanglement and interaction measures of a trained mixer on given angles."""
     from circuits import max_frequency
     n = config.get("n_qubits", 8)
-    outs = mixer(angles).float().cpu()
+    dev = next(mixer.parameters()).device
+    with torch.no_grad():
+        outs = mixer(angles.to(dev)).float().cpu()
     weights = {k: w.detach().cpu() for k, w in mixer.weights.items()}
     state_qnode, shapes = get_circuit(config, measure="state")
     q_trained = meyer_wallach(state_qnode(angles, **weights), n)
@@ -256,7 +241,7 @@ def analyze_lm_run(json_path, max_tokens=2048, max_fit_tokens=8192, seed=0):
     blocks = load_lm_blocks(config, tokenizer)
     set_seed(config.get("seed", 0))
     model = get_model(config).to(device)
-    model.adapters.load_state_dict(torch.load(os.path.splitext(json_path)[0] + ".pt"))
+    model.adapters.load_state_dict(torch.load(os.path.splitext(json_path)[0] + ".pt", weights_only=True))
     model.eval()
     config = {**config, **model.config}
     if not all(hasattr(a, "mixer") and hasattr(a.mixer, "qnode") for a in model.adapters):

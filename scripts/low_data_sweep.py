@@ -82,7 +82,7 @@ def _score(res):
 def run_tuned(cfg, grid, trials_writer, label):
     """Run every grid combination; return the result with the best val accuracy."""
     keys = list(grid)
-    best, seen, out_dir, no_mixer = None, set(), cfg.get("output_dir"), False
+    best, seen, out_dir, no_mixer, spent = None, set(), cfg.get("output_dir"), False, 0.0
     for combo in itertools.product(*(grid[k] for k in keys)):
         hp = dict(zip(keys, combo))
         if no_mixer:
@@ -94,6 +94,7 @@ def run_tuned(cfg, grid, trials_writer, label):
         if out_dir:
             trial["output_dir"] = os.path.join(out_dir, "trials")
         res = run(trial)
+        spent += res["train_seconds"]
         if res["params"]["mixer"] == 0:
             no_mixer = True
             hp.pop("mixer_lr", None)
@@ -112,6 +113,7 @@ def run_tuned(cfg, grid, trials_writer, label):
         src = os.path.splitext(best["weights_path"])[0]
         for ext in (".json", ".pt"):
             shutil.copyfile(src + ext, os.path.join(out_dir, stem + ext))
+    best["tune_seconds"] = round(spent, 2)
     return best
 
 
@@ -126,7 +128,7 @@ def make_row(spec, name, n, seed, res):
            "n_train": n, "seed": seed,
            "trainable": res["params"]["trainable"], "quantum": res["params"]["quantum"],
            "mixer": res["params"]["mixer"], "hp": res["hp"], "sel_step": sel.get("step", ""),
-           "train_seconds": res["train_seconds"]}
+           "train_seconds": res["train_seconds"], "tune_seconds": res.get("tune_seconds", res["train_seconds"])}
     if res.get("task") == "lm":
         row.update({"sel_loss": sel.get("eval_loss", res["final"]["eval_loss"]),
                     "val_loss": sel.get("val_loss", ""),
@@ -169,7 +171,7 @@ def main():
     os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
     fields = ["label", "model", "circuit", "n_qubits", "n_layers", "entangle", "n_train", "seed",
               "trainable", "quantum", "mixer", "hp", "sel_acc", "val_acc", "sel_step", "final_acc",
-              "best_acc", "sel_train_acc", "final_train_acc", "train_seconds",
+              "best_acc", "sel_train_acc", "final_train_acc", "train_seconds", "tune_seconds",
               # LM adapters (mean token cross-entropy, nats; perplexity = exp)
               "sel_loss", "val_loss", "sel_train_loss", "final_loss", "base_loss", "train_tokens"]
     trials_path = os.path.splitext(args.out)[0] + ".trials.csv"

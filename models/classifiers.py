@@ -32,6 +32,14 @@ class _FrozenEncoderClassifier(nn.Module):
     def backbone_frozen(self):
         return self.unfreeze_last_n == 0
 
+    def train(self, mode=True):
+        """A frozen backbone stays in eval mode (no dropout), so training sees the
+        same features as evaluation and as the embedding cache."""
+        super().train(mode)
+        if self.backbone_frozen:
+            self.backbone.eval()
+        return self
+
     def encode(self, input_ids, attention_mask):
         with torch.set_grad_enabled(not self.backbone_frozen and torch.is_grad_enabled()):
             out = self.backbone(input_ids=input_ids, attention_mask=attention_mask)

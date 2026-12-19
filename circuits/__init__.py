@@ -64,9 +64,12 @@ def get_circuit(config, measure="expval"):
         return TorchQNode(ops, n_qubits, measure), weight_shapes
 
     shots = None if measure == "state" else config.get("shots")
-    diff_method = config.get("diff_method") or (
-        "backprop" if device == "default.qubit" and shots is None else "parameter-shift"
-    )
+    if measure == "state":
+        diff_method = "backprop"  # diagnostics only: exact state on default.qubit
+    else:
+        diff_method = config.get("diff_method") or (
+            "backprop" if device == "default.qubit" and shots is None else "parameter-shift"
+        )
 
     if measure == "state":
         def circuit(inputs, **weights):
@@ -77,8 +80,13 @@ def get_circuit(config, measure="expval"):
             ops(inputs, **weights)
             return tuple(qml.expval(qml.PauliZ(i)) for i in range(n_qubits))
 
-    dev = make_device(n_qubits, device if measure != "state" else "default.qubit", shots)
-    qnode = qml.QNode(circuit, dev, interface="torch", diff_method=diff_method)
+    dev_name = device if measure != "state" else "default.qubit"
+    if shots is not None and hasattr(qml, "set_shots"):  # PennyLane >= 0.42: shots live on the QNode
+        qnode = qml.set_shots(qml.QNode(circuit, make_device(n_qubits, dev_name), interface="torch",
+                                        diff_method=diff_method), shots=shots)
+    else:
+        qnode = qml.QNode(circuit, make_device(n_qubits, dev_name, shots), interface="torch",
+                          diff_method=diff_method)
     return qnode, weight_shapes
 
 

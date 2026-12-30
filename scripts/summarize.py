@@ -17,11 +17,13 @@ used), else the final eval accuracy (``final_acc``). Choose with ``--metric``.
 optimistically biased; don't report it as a result.
 
 The headline row compares each quantum model with the *best* classical model at
-each n_train (best by mean accuracy, chosen per n). Beating a weak baseline is
-not an advantage; beating the strongest one is.
+each n_train (best by mean validation score, chosen per n; by the eval mean only
+when the CSVs have no validation column, which the report then says). Beating a
+weak baseline is not an advantage; beating the strongest one is.
 
-Comparisons are paired by seed: the same seed gives the same training subset
-to every model, so the per-seed difference removes subset-to-subset noise.
+Comparisons are paired by seed: the same seed gives every model the same training
+subset, batch order and initial weights outside the mixer, so the per-seed
+difference removes subset-to-subset noise.
 
 LM adapter sweeps (rows with ``sel_loss``) are scored as −loss (mean token
 cross-entropy in nats), so higher is better everywhere: Δ > 0 means the quantum

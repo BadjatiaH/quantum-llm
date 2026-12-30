@@ -40,7 +40,8 @@ def encode_all(model, ids, mask, device, batch_size=64):
 
 
 def _cache_key(config, split):
-    keys = ["backbone", "random_backbone", "dataset", "synthetic", "max_length", "pooling", "n_eval"]
+    keys = ["backbone", "random_backbone", "tokenizer", "torch_dtype", "dataset", "synthetic", "max_length",
+            "pooling", "n_eval"]
     if split != "eval" or config.get("synthetic"):  # the eval set doesn't depend on n_train/seed
         keys += ["n_train", "n_val", "seed"]
     blob = json.dumps({k: config.get(k) for k in keys} | {"split": split}, sort_keys=True, default=str)

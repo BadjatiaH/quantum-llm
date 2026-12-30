@@ -35,6 +35,13 @@ def disjoint_val(labels, train_idx, n_val, seed):
     return [rest[j] for j in sub]
 
 
+def _column(split, name):
+    """One column as a plain list. ``datasets`` >= 4 returns a lazy ``Column``
+    object, which tokenizers reject and which is slow to iterate row by row."""
+    col = split[name]
+    return col if isinstance(col, list) else col[:]
+
+
 def load_classification(config, tokenizer=None):
     """Return dict(train=(input_ids, attention_mask, labels), eval=(...), n_classes)
     plus ``val`` (same format) when ``n_val`` is set."""
@@ -53,18 +60,18 @@ def load_classification(config, tokenizer=None):
     out = {}
     seed = config.get("seed", 0)
     train_split, eval_split = d.get("train_split", "train"), d.get("eval_split", "validation")
-    train_labels = ds[train_split][label_f]
+    train_labels = _column(ds[train_split], label_f)
     train_idx = balanced_subsample(train_labels, config.get("n_train"), seed)
     splits = [("train", train_split, train_idx),
-              ("eval", eval_split, balanced_subsample(ds[eval_split][label_f], config.get("n_eval"), 0))]
+              ("eval", eval_split, balanced_subsample(_column(ds[eval_split], label_f), config.get("n_eval"), 0))]
     if config.get("n_val"):
         splits.append(("val", train_split, disjoint_val(train_labels, train_idx, config["n_val"], seed)))
     for split_key, split, idx in splits:
         part = ds[split].select(idx)
-        enc = tokenizer(part[text_f], padding="max_length", truncation=True,
+        enc = tokenizer(_column(part, text_f), padding="max_length", truncation=True,
                         max_length=config.get("max_length", 64), return_tensors="pt")
-        out[split_key] = (enc["input_ids"], enc["attention_mask"], torch.tensor(part[label_f]))
-    out["n_classes"] = len(set(ds[d.get("train_split", "train")][label_f]))
+        out[split_key] = (enc["input_ids"], enc["attention_mask"], torch.tensor(_column(part, label_f)))
+    out["n_classes"] = len(set(train_labels))
     return out
 
 
@@ -141,7 +148,11 @@ def _lm_token_ids(config, tokenizer):
     import json
     import os
     d = config.get("dataset", {})
-    key = json.dumps({"tok": config.get("tokenizer", config.get("backbone")), "file": config.get("text_file"),
+    src = config.get("text_file")
+    if src:  # an edited corpus must not reuse stale token ids
+        st = os.stat(src)
+        src = [os.path.abspath(src), st.st_size, int(st.st_mtime)]
+    key = json.dumps({"tok": config.get("tokenizer") or config.get("backbone"), "file": src,
                       "d": d}, sort_keys=True, default=str)
     path = os.path.join(config.get("token_cache_dir", "cache/lm_tokens"),
                         hashlib.sha1(key.encode()).hexdigest()[:16] + ".pt")
@@ -159,8 +170,10 @@ def _lm_token_ids(config, tokenizer):
         field = d.get("text_field", "text")
         names = {"train": d.get("train_split", "train"), "val": d.get("val_split", "validation"),
                  "eval": d.get("eval_split", "test")}
-        texts = {k: "\n".join(ds[v][field]) for k, v in names.items() if v in ds}
-    ids = {k: tokenizer(t, return_tensors="pt")["input_ids"][0] for k, t in texts.items()}
+        texts = {k: "\n".join(_column(ds[v], field)) for k, v in names.items() if v in ds}
+    # verbose=False: the corpus is longer than the model's context on purpose (it is cut
+    # into blocks afterwards), so the tokenizer's "indexing errors" warning does not apply.
+    ids = {k: tokenizer(t, return_tensors="pt", verbose=False)["input_ids"][0] for k, t in texts.items()}
     if config.get("use_cache", True):
         os.makedirs(os.path.dirname(path), exist_ok=True)
         torch.save(ids, path)

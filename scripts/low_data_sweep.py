@@ -32,6 +32,7 @@ import yaml
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from circuits import max_frequency  # noqa: E402
 from models import LM_REGISTRY, SKLEARN_MODELS  # noqa: E402
 from train_classifier import run as run_classifier  # noqa: E402
 from utils import load_config  # noqa: E402
@@ -117,13 +118,28 @@ def run_tuned(cfg, grid, trials_writer, label):
     return best
 
 
+def function_class(cfg, quantum):
+    """(n_qubits, Fourier degree per input) of a compressed head, "" where it does not apply.
+    summarize.py matches every quantum model with Fourier surrogates of the same class."""
+    compressed = cfg.get("mixer") is not None and cfg.get("adapter_type") != "bottleneck"
+    if not compressed:
+        return "", ""
+    degree = ""
+    if quantum:
+        degree = max_frequency(cfg)
+    elif cfg.get("mixer") == "fourier":
+        degree = cfg.get("fourier_degree") or max_frequency(cfg)
+    return cfg.get("n_qubits", 8), degree
+
+
 def make_row(spec, name, n, seed, res):
     cfg = res["config"]  # includes registry defaults
     sel = res["selected"] or {}
     quantum = res["params"]["quantum"] > 0
+    n_qubits, degree = function_class(cfg, quantum)
     row = {"label": spec, "model": name,
            "circuit": cfg.get("circuit", "qufex_circuit") if quantum else "",
-           "n_qubits": cfg.get("n_qubits"), "n_layers": cfg.get("n_layers"),
+           "n_qubits": n_qubits, "n_layers": cfg.get("n_layers") if n_qubits != "" else "", "degree": degree,
            "entangle": cfg.get("entangle", True) if quantum else "",
            "n_train": n, "seed": seed,
            "trainable": res["params"]["trainable"], "quantum": res["params"]["quantum"],
@@ -169,7 +185,7 @@ def main():
     if (grid or model_grid) and not base.get("n_val"):
         raise SystemExit("--tune needs a validation split: set n_val in the config")
     os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
-    fields = ["label", "model", "circuit", "n_qubits", "n_layers", "entangle", "n_train", "seed",
+    fields = ["label", "model", "circuit", "n_qubits", "n_layers", "degree", "entangle", "n_train", "seed",
               "trainable", "quantum", "mixer", "hp", "sel_acc", "val_acc", "sel_step", "final_acc",
               "best_acc", "sel_train_acc", "final_train_acc", "train_seconds", "tune_seconds",
               # LM adapters (mean token cross-entropy, nats; perplexity = exp)

@@ -15,20 +15,27 @@ def _from_random_config(spec, causal):
     return cls.from_config(cfg)
 
 
+def backbone_dtype(config):
+    """``torch_dtype`` from the config (default float32). Always passed explicitly:
+    transformers >= 5 otherwise loads a checkpoint in the dtype it was saved in
+    (SmolLM2 is saved in bfloat16), so results would depend on the library version."""
+    return getattr(torch, config.get("torch_dtype") or "float32")
+
+
 def load_backbone(config, causal=False):
     """Return a Hugging Face model. Uses ``backbone`` (hub id or local path),
     or ``random_backbone`` (a config dict) for offline tests."""
     if config.get("random_backbone"):
-        return _from_random_config(config["random_backbone"], causal)
+        return _from_random_config(config["random_backbone"], causal).to(backbone_dtype(config))
+    import transformers
+    from packaging.version import Version
     cls = AutoModelForCausalLM if causal else AutoModel
-    kwargs = {}
-    if config.get("torch_dtype"):
-        kwargs["torch_dtype"] = getattr(torch, config["torch_dtype"])
-    return cls.from_pretrained(config["backbone"], **kwargs)
+    key = "dtype" if Version(transformers.__version__) >= Version("4.56") else "torch_dtype"  # renamed in 4.56
+    return cls.from_pretrained(config["backbone"], **{key: backbone_dtype(config)})
 
 
 def load_tokenizer(config):
-    tok = AutoTokenizer.from_pretrained(config.get("tokenizer", config["backbone"]))
+    tok = AutoTokenizer.from_pretrained(config.get("tokenizer") or config["backbone"])
     if tok.pad_token is None:
         tok.pad_token = tok.eos_token
     return tok

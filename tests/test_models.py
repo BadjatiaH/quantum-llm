@@ -142,9 +142,9 @@ def test_sweep_summarize_diagnose_pipeline(tmp_path):
     subprocess.run([py, "scripts/summarize.py", str(csv_path), "--out", str(tmp_path / "sum")],
                    cwd=root, env=env, check=True, capture_output=True)
     assert (tmp_path / "sum.md").exists() and (tmp_path / "sum.png").exists()
-    out = subprocess.run([py, "scripts/diagnose.py", "run", str(runs / "quantum_noent_head_n32_s0.json"),
-                          "--out", str(tmp_path / "d.json")],
-                         cwd=root, env=env, check=True, capture_output=True)
+    subprocess.run([py, "scripts/diagnose.py", "run", str(runs / "quantum_noent_head_n32_s0.json"),
+                    "--out", str(tmp_path / "d.json")],
+                   cwd=root, env=env, check=True, capture_output=True)
     import json
     rep = json.load(open(tmp_path / "d.json"))[0]
     assert rep["entangle"] is False
@@ -304,7 +304,7 @@ def test_lm_blocks_low_data_split(tmp_path):
     from data import load_lm_blocks
     path = tmp_path / "corpus.txt"
     path.write_text("".join(chr(97 + i % 26) for i in range(20000)))
-    tok = lambda t, return_tensors=None: {"input_ids": torch.tensor([[ord(c) for c in t]])}  # noqa: E731
+    tok = lambda t, **kw: {"input_ids": torch.tensor([[ord(c) for c in t]])}  # noqa: E731
     cfg = {"text_file": str(path), "block_size": 16, "n_train": 10, "n_val": 4, "max_eval_blocks": 5,
            "use_cache": False}
     a, b = load_lm_blocks({**cfg, "seed": 0}, tok), load_lm_blocks({**cfg, "seed": 1}, tok)
@@ -384,3 +384,132 @@ def test_finite_shots_still_trainable():
         out = torch.stack(list(qnode(torch.rand(4, 3), **w)), -1)
     out.sum().backward()
     assert w["weights"].grad.abs().sum() > 0
+
+
+# ---------------------------------------------------------------------------
+# The real loading path (AutoTokenizer, from_pretrained, load_dataset), offline
+# ---------------------------------------------------------------------------
+@pytest.fixture(scope="session")
+def hf_assets(tmp_path_factory):
+    """Local stand-ins for the hub: a BPE tokenizer, tiny BERT / Llama checkpoints
+    saved with save_pretrained, and SST-2 / WikiText-shaped parquet datasets."""
+    from datasets import Dataset
+    from tokenizers import Tokenizer, decoders, pre_tokenizers, processors, trainers
+    from tokenizers import models as tok_models
+    from transformers import BertConfig, BertModel, LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
+
+    root = tmp_path_factory.mktemp("hf")
+    pos, neg, neu = "good great fine".split(), "bad dull awful".split(), "the a film plot was it".split()
+    sents = {}
+    for split, n in (("train", 120), ("validation", 40)):
+        labels = [i % 2 for i in range(n)]
+        sents[split] = [" ".join([neu[(i * 7 + j) % 6] for j in range(5)] + [(pos if y else neg)[i % 3]])
+                        for i, y in enumerate(labels)]
+        os.makedirs(root / "sst2", exist_ok=True)
+        Dataset.from_dict({"sentence": sents[split], "label": labels}).to_parquet(
+            str(root / "sst2" / f"{split}-00000-of-00001.parquet"))
+    lines = [" ".join(neu[(i + j) % 6] for j in range(12)) + " .\n" for i in range(300)]
+    os.makedirs(root / "wiki", exist_ok=True)
+    for split in ("train", "validation", "test"):
+        Dataset.from_dict({"text": lines}).to_parquet(str(root / "wiki" / f"{split}-00000-of-00001.parquet"))
+
+    def bpe(special):
+        t = Tokenizer(tok_models.BPE(unk_token=special[0]))
+        t.pre_tokenizer, t.decoder = pre_tokenizers.ByteLevel(add_prefix_space=False), decoders.ByteLevel()
+        t.train_from_iterator(sents["train"] + lines, trainers.BpeTrainer(
+            vocab_size=300, special_tokens=special, initial_alphabet=pre_tokenizers.ByteLevel.alphabet()))
+        return t
+
+    t = bpe(["[UNK]", "[PAD]", "[CLS]", "[SEP]"])
+    t.post_processor = processors.TemplateProcessing(
+        single="[CLS] $A [SEP]", special_tokens=[("[CLS]", t.token_to_id("[CLS]")), ("[SEP]", t.token_to_id("[SEP]"))])
+    enc = PreTrainedTokenizerFast(tokenizer_object=t, unk_token="[UNK]", pad_token="[PAD]", cls_token="[CLS]",
+                                  sep_token="[SEP]")
+    dec = PreTrainedTokenizerFast(tokenizer_object=bpe(["<|endoftext|>"]), bos_token="<|endoftext|>",
+                                  eos_token="<|endoftext|>")  # no pad token, like SmolLM2
+    torch.manual_seed(0)
+    BertModel(BertConfig(vocab_size=len(enc), hidden_size=32, num_hidden_layers=1, num_attention_heads=2,
+                         intermediate_size=64, max_position_embeddings=64)).save_pretrained(root / "bert")
+    enc.save_pretrained(root / "bert")
+    # saved in bfloat16, like SmolLM2: loading must still give float32 unless torch_dtype says otherwise
+    LlamaForCausalLM(LlamaConfig(vocab_size=len(dec), hidden_size=32, intermediate_size=64, num_hidden_layers=1,
+                                 num_attention_heads=4, num_key_value_heads=2, bos_token_id=dec.bos_token_id,
+                                 eos_token_id=dec.eos_token_id)).to(torch.bfloat16).save_pretrained(root / "llama")
+    dec.save_pretrained(root / "llama")
+    return {k: str(root / k) for k in ("sst2", "wiki", "bert", "llama")}
+
+
+def test_real_classification_path(hf_assets, tmp_path):
+    from train_classifier import run
+    cfg = {"backbone": hf_assets["bert"], "dataset": {"name": hf_assets["sst2"]}, "max_length": 16,
+           "model": "quantum_head", "n_qubits": 4, "device": "torch", "n_train": 32, "n_val": 16,
+           "steps": 6, "eval_every": 3, "cache_dir": str(tmp_path / "emb"), "verbose": False}
+    res = run(dict(cfg))
+    assert res["selected"] is not None and len(res["history"]) == 2
+    sk = run({**cfg, "model": "logreg_sk"})  # reuses the cached embeddings
+    assert 0.0 <= sk["final"]["eval_acc"] <= 1.0 and len(os.listdir(tmp_path / "emb")) == 3
+
+
+def test_real_lm_path(hf_assets, tmp_path):
+    import math
+    from models.backbone import load_backbone
+    from train_lm import run
+    assert next(load_backbone({"backbone": hf_assets["llama"]}, causal=True).parameters()).dtype == torch.float32
+    cfg = {"backbone": hf_assets["llama"], "dataset": {"name": hf_assets["wiki"], "subset": None},
+           "model": "quantum_adapter_lm", "n_qubits": 4, "device": "torch", "block_size": 16, "n_train": 4,
+           "n_val": 2, "max_eval_blocks": 2, "steps": 4, "eval_every": 2, "batch_size": 2,
+           "token_cache_dir": str(tmp_path / "tok"), "prompt": "the film", "max_new_tokens": 3, "verbose": False}
+    res = run(dict(cfg))
+    assert math.isfinite(res["selected"]["eval_loss"]) and "the film" in res["sample"]
+    assert run(dict(cfg))["base"] == res["base"]  # second run reads the token cache
+
+
+def _summarize(tmp_path, rows):
+    """Write rows as a sweep CSV and return summarize.py's markdown."""
+    import csv
+    import subprocess
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    path = tmp_path / "rows.csv"
+    with open(path, "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=sorted({k for r in rows for k in r}))
+        w.writeheader()
+        w.writerows(rows)
+    subprocess.run([sys.executable, "scripts/summarize.py", str(path), "--out", str(tmp_path / "sum")],
+                   cwd=root, check=True, capture_output=True)
+    return open(tmp_path / "sum.md").read()
+
+
+def _table(md, title):
+    """Data rows of the markdown table under the heading that starts with ``title``."""
+    part = md.split(f"## {title}")[1].split("\n## ")[0]
+    return [line for line in part.splitlines() if line.startswith("| `")]
+
+
+def test_summarize_opponent_missing_at_some_n(tmp_path):
+    # LM scores are -loss (about -3): a classical model with no runs at n=32 must not win the selection
+    rows = []
+    for n in (8, 32):
+        for s in range(3):
+            for lab, loss in (("quantum_adapter_lm", 3.0), ("bottleneck_adapter_lm", 3.05), ("fourier_adapter_lm", 2.9)):
+                if lab == "fourier_adapter_lm" and n == 32:
+                    continue
+                v = loss + 0.01 * s
+                rows.append({"label": lab, "n_train": n, "seed": s, "trainable": 10, "quantum": 32 * ("quantum" in lab),
+                             "mixer": 32, "sel_loss": v, "val_loss": v, "sel_train_loss": v - 0.1, "base_loss": 3.2})
+    (row,) = _table(_summarize(tmp_path, rows), "Headline")
+    assert "[`fourier_adapter_lm`]" in row.split("|")[2] and "[`bottleneck_adapter_lm`]" in row.split("|")[3]
+
+
+def test_summarize_matches_surrogate_function_class(tmp_path):
+    rows = []
+    for s in range(3):
+        for lab, nq, deg, q, acc in (("quantum_head", 8, 1, 32, 0.70), ("quantum_head@n_qubits=4", 4, 1, 16, 0.65),
+                                     ("quantum_head@circuit=reupload_circuit", 8, 2, 48, 0.66),
+                                     ("fourier_head", 8, 1, 0, 0.60), ("fourier_head@n_qubits=4", 4, 1, 0, 0.68)):
+            rows.append({"label": lab, "n_train": 32, "seed": s, "trainable": 100, "quantum": q, "mixer": 50,
+                         "n_qubits": nq, "degree": deg, "sel_acc": acc + 0.01 * s, "val_acc": acc,
+                         "sel_train_acc": 0.9})
+    rq1 = dict(r.split(" | ", 1) for r in _table(_summarize(tmp_path, rows), "RQ1"))
+    assert "[`fourier_head`]" in rq1["| `quantum_head`"]                       # not the 4-qubit one, though it scores higher
+    assert "[`fourier_head@n_qubits=4`]" in rq1["| `quantum_head@n_qubits=4`"]
+    assert rq1["| `quantum_head@circuit=reupload_circuit`"].startswith("–")     # degree 2: no surrogate in the CSV

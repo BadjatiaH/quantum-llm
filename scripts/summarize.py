@@ -30,54 +30,71 @@ of ``fourier_head`` and so on.
 import argparse
 import csv
 import math
-from collections import defaultdict
+from collections import Counter, defaultdict
 
 import numpy as np
+
+
+TRAIN_COLUMN = {  # train score at the same checkpoint as the metric (for the generalisation gap)
+    "sel_acc": "sel_train_acc", "final_acc": "final_train_acc", "sel_loss": "sel_train_loss"}
+
+
+def _blank(v):
+    return v in (None, "")
 
 
 def load(paths, metric=None):
     rows, seen = [], {}
     for path in paths:
-        part = list(csv.DictReader(open(path)))
+        with open(path) as f:
+            part = list(csv.DictReader(f))
         for lab in {r["label"] for r in part}:
             if lab in seen:
                 print(f"warning: `{lab}` is in both {seen[lab]} and {path}; later rows win per seed")
             seen.setdefault(lab, path)
         rows += part
-    lm = bool(rows) and rows[0].get("sel_loss") not in (None, "") and rows[0].get("sel_acc") in (None, "")
+    lm = bool(rows) and not _blank(rows[0].get("sel_loss")) and _blank(rows[0].get("sel_acc"))
     if metric is None:
-        if lm:
-            metric = "sel_loss"
-        else:
-            metric = "sel_acc" if rows and rows[0].get("sel_acc") not in (None, "") else "final_acc"
-    if lm:
-        train_col, val_col = "sel_train_loss", "val_loss"
-    else:
-        train_col = "sel_train_acc" if rows and rows[0].get("sel_train_acc") not in (None, "") else "final_train_acc"
-        val_col = "val_acc"
+        metric = "sel_loss" if lm else ("sel_acc" if rows and not _blank(rows[0].get("sel_acc")) else "final_acc")
+    train_col = TRAIN_COLUMN.get(metric)
+    if train_col and not any(not _blank(r.get(train_col)) for r in rows):
+        train_col = None
+    val_col = "val_loss" if lm else "val_acc"
     sign = -1.0 if ("loss" in metric or "ppl" in metric) else 1.0  # always "higher is better" inside
+    val_sign = -1.0 if "loss" in val_col else 1.0                     # selection: higher is better too
     base = defaultdict(list)
-    acc = defaultdict(dict)    # (label, n) -> {seed: eval acc}
-    train = defaultdict(dict)  # (label, n) -> {seed: train acc at the same checkpoint}
-    val = defaultdict(dict)    # (label, n) -> {seed: validation acc}
-    plist = defaultdict(list)
+    acc = defaultdict(dict)    # (label, n) -> {seed: eval score}
+    train = defaultdict(dict)  # (label, n) -> {seed: train score at the same checkpoint}
+    val = defaultdict(dict)    # (label, n) -> {seed: validation score}
+    plist, fclass = defaultdict(list), defaultdict(list)
     for r in rows:
+        if _blank(r.get(metric)):
+            continue
         key, seed = (r["label"], int(r["n_train"])), int(r["seed"])
         acc[key][seed] = sign * float(r[metric])
-        if r.get(val_col) not in (None, ""):
-            val[key][seed] = sign * float(r[val_col])
-        if r.get(train_col) not in (None, ""):
+        if not _blank(r.get(val_col)):
+            val[key][seed] = val_sign * float(r[val_col])
+        if train_col and not _blank(r.get(train_col)):
             train[key][seed] = sign * float(r[train_col])
-        if r.get("base_loss") not in (None, ""):
+        if not _blank(r.get("base_loss")):
             base[int(r["n_train"])].append(float(r["base_loss"]))
         plist[r["label"]].append((int(r["trainable"]), int(r["quantum"]), int(r.get("mixer") or 0)))
+        # function class of a compressed head: (qubits, Fourier degree per input), "" if unknown
+        fclass[r["label"]].append((r.get("n_qubits") or "", r.get("degree") or ""))
     # median over rows: tuned ranks/layers can change the count from run to run
     params = {l: tuple(int(np.median([p[i] for p in ps])) for i in range(3)) for l, ps in plist.items()}
-    labels = list(dict.fromkeys(r["label"] for r in rows))
-    ns = sorted({int(r["n_train"]) for r in rows})
-    info = {"metric": metric, "sign": sign, "lm": lm,
+    labels = list(dict.fromkeys(r["label"] for r in rows if r["label"] in plist))
+    ns = sorted({n for _, n in acc})
+    info = {"metric": metric, "sign": sign, "lm": lm, "train_col": train_col,
+            "fclass": {l: Counter(v).most_common(1)[0][0] for l, v in fclass.items()},
             "base": {n: float(np.mean(v)) for n, v in base.items()}}
     return acc, train, val, params, labels, ns, info
+
+
+def same_function_class(a, b, fclass):
+    """True unless the two models are known to differ in qubits or Fourier degree."""
+    (qa, da), (qb, db) = fclass.get(a, ("", "")), fclass.get(b, ("", ""))
+    return not ((qa and qb and qa != qb) or (da and db and da != db))
 
 
 def holm(pvals):
@@ -163,34 +180,40 @@ def main():
         return f"{r['mean']:+{fmt}} ± {r['se']:{fmt}}, {r['wins']}/{r['n']}, p={r['p_t']:.2g}{pw}{ph}"
 
     def family_table(title, note, opponent):
-        """quantum − opponent(n) for every quantum model and n, Holm-corrected over the table."""
-        pairs = [(q, n, opponent(n)) for q in quantum for n in ns]
+        """quantum − opponent(q, n) for every quantum model and n, Holm-corrected over the table."""
+        pairs = [(q, n, opponent(q, n)) for q in quantum for n in ns]
         pairs = [(q, n, c) for q, n, c in pairs if c and paired_test(acc.get((q, n), {}), acc.get((c, n), {}))["n"]]
         if not pairs:
             return []
         raw = [paired_test(acc[(q, n)], acc[(c, n)])["p_t"] for q, n, c in pairs]
         adj = dict(zip([(q, n) for q, n, _ in pairs], holm([1.0 if math.isnan(p) else p for p in raw])))
+        opp = {(q, n): c for q, n, c in pairs}
         out = [f"## {title}", "", note, "", "| quantum | " + " | ".join(f"n={n}" for n in ns) + " |",
                "|---|" + "---|" * len(ns)]
         for q in quantum:
             cells = []
             for n in ns:
-                c = opponent(n)
-                cells.append("–" if (q, n) not in adj else
-                             f"{cell(acc[(q, n)], acc[(c, n)], adj[(q, n)])} [`{c}`]")
+                c = opp.get((q, n))
+                cells.append("–" if c is None else f"{cell(acc[(q, n)], acc[(c, n)], adj[(q, n)])} [`{c}`]")
             out.append(f"| `{q}` | " + " | ".join(cells) + " |")
         return out + [""]
 
     use_val = all(val.get((l, n)) for l in classical for n in ns if acc.get((l, n)))
 
     def select_score(c, n):  # choose opponents on validation when available, never on eval
-        src = val if use_val else acc
-        v = list(src.get((c, n), {}).values())
-        return np.mean(v) if v else -1.0
+        v = list((val if use_val else acc).get((c, n), {}).values())
+        return float(np.mean(v)) if v else -math.inf
 
-    def best_of(cands):
+    def best_of(cands, match=False):
+        """opponent(q, n): the best of ``cands`` at n; with ``match``, only those with
+        the same function class as q (same qubits and Fourier degree)."""
         cands = [c for c in cands if c in classical]
-        return (lambda n: max(cands, key=lambda c: select_score(c, n))) if cands else (lambda n: None)
+
+        def opponent(q, n):
+            pool = [c for c in cands if acc.get((c, n)) and
+                    (not match or same_function_class(q, c, info["fclass"]))]
+            return max(pool, key=lambda c: select_score(c, n)) if pool else None
+        return opponent
 
     sel_note = (f"chosen per n by mean *validation* {'loss' if lm else 'accuracy'}, so the eval split plays "
                 "no part in the choice" if use_val else "chosen per n by the eval mean (no validation "
@@ -202,6 +225,8 @@ def main():
     surrogates = [l for l in classical if kind(l) == "fourier_head"]
     reg_family = [l for l in classical if kind(l) in
                   ("fourier_l2_head", "fourier_spectral_head", "fourier_lowrank_head", "fourier_cp_head")]
+    matched = ("Opponents are matched to each quantum model's function class (same number of qubits and "
+               "Fourier degree per input); – means no such opponent is in these CSVs.")
     lines += family_table(
         "Headline: quantum − best classical",
         f"Best classical model in brackets, {sel_note}. p_holm = Holm-corrected over this table.",
@@ -210,13 +235,14 @@ def main():
         "RQ1: quantum − exact Fourier surrogate (same function class)",
         "`fourier_head` / `fourier_adapter_lm` can represent every function the circuit can, with free coefficients. "
         "Δ > 0: the circuit's constraints help (inductive bias). Δ ≈ 0: no evidence the circuit "
-        "adds anything a classical model with the same function class lacks.", best_of(surrogates))
+        f"adds anything a classical model with the same function class lacks. {matched}",
+        best_of(surrogates, match=True))
     lines += family_table(
         "RQ2: quantum − best regularised / parameter-limited surrogate",
         "Same function class with L2, spectral penalty, low rank, or a CP factorisation with as many "
         f"parameters as the circuit (best per n, {sel_note}). If the quantum gain over `fourier_head` vanishes "
-        "here, the low-data advantage is explained by regularisation / parameter count.",
-        best_of(reg_family))
+        f"here, the low-data advantage is explained by regularisation / parameter count. {matched}",
+        best_of(reg_family, match=True))
 
     # Generalisation gap vs parameter count (RQ2, Caro et al. 2022: gap ~ sqrt(T log T / N))
     gap = {k: {s_: train[k][s_] - acc[k][s_] for s_ in acc[k] if s_ in train[k]} for k in acc}

@@ -369,6 +369,24 @@ def test_cp_match_has_circuit_param_count():
     assert sum(p.numel() for p in m.parameters()) == 32   # rank 1: the CP size closest to 28
 
 
+def test_gradient_scan_averages_over_effective_parameters():
+    """Dead parameters have zero gradient variance; averaging them in would lower the scan's
+    level by the dead fraction (a third of qbnet's weights at one layer)."""
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"))
+    from diagnose import grad_variance
+    qnode, shapes = get_circuit({"circuit": "qbnet_circuit", "n_qubits": 3, "n_layers": 1, "device": "torch"})
+    torch.manual_seed(0)
+    grads = []
+    for _ in range(50):
+        w = {k: (torch.rand(s) * 2 * torch.pi).requires_grad_() for k, s in sorted(shapes.items())}
+        x = (torch.rand(3) * 2 - 1) * torch.pi
+        grads.append(torch.cat([g.flatten() for g in torch.autograd.grad(
+            torch.stack(list(qnode(x, **w))).mean(), list(w.values()))]))
+    var = torch.stack(grads).var(0)
+    assert int((var < 1e-12).sum()) == 3                                      # one dead weight per qubit
+    assert grad_variance("qbnet_circuit", 3, 1, 50) == pytest.approx(float(var[var > 1e-12].mean()), rel=1e-5)
+
+
 def test_effective_circuit_params_are_the_ones_outputs_depend_on():
     """A last-layer Z rotation commutes with the Z-type gates after it and with the <Z>
     readout, so no output depends on it; PennyLane's own gradients agree."""

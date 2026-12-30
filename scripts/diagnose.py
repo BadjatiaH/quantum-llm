@@ -311,8 +311,11 @@ def analyze_lm_run(json_path, max_tokens=2048, max_fit_tokens=8192, seed=0):
 # 2. Trainability scan
 # ---------------------------------------------------------------------------
 def grad_variance(circuit, n_qubits, n_layers, n_samples=200, seed=0, device="torch"):
-    """Mean over all circuit parameters of Var[d C / d theta], where
-    C = mean_i <Z_i> (the head reads every qubit), over random weights and inputs."""
+    """Mean over the circuit's effective parameters of Var[d C / d theta], where
+    C = mean_i <Z_i> (the head reads every qubit), over random weights and inputs.
+    Parameters no output depends on (``circuits.param_counts``) have zero gradient and
+    are left out: counted in, they would lower the mean by a depth-dependent factor
+    (a third of qbnet's parameters at 1 layer)."""
     torch.manual_seed(seed)
     qnode, shapes = get_circuit({"circuit": circuit, "n_qubits": n_qubits, "n_layers": n_layers,
                                  "device": device})
@@ -323,7 +326,9 @@ def grad_variance(circuit, n_qubits, n_layers, n_samples=200, seed=0, device="to
         cost = torch.stack(list(qnode(x, **w))).mean()
         g = torch.autograd.grad(cost, list(w.values()))
         grads.append(torch.cat([t.flatten() for t in g]))
-    return float(torch.stack(grads).var(0).mean())
+    var = torch.stack(grads).var(0)
+    live = var > 1e-8 * var.max()  # dead parameters sit at float rounding noise, ~1e-16
+    return float(var[live].mean())
 
 
 def scan(args):

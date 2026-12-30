@@ -185,7 +185,7 @@ The scripts behind the stages can be used directly:
 | `scripts/low_data_sweep.py` | every model × `--n-train` × `--seeds` → one CSV row each; `--tune` / `--tune-model` grids chosen on validation; model variants as `name@key=value,…`; `--estimate timing.csv` prints the sweep's time without running it |
 | `scripts/summarize.py` | CSV(s) → markdown report + plots (pass several CSVs to pool them) |
 | `scripts/diagnose.py run` | analyses saved quantum runs (classification or LM, auto-detected; other runs are skipped) |
-| `scripts/diagnose.py scan` | gradient variance vs qubits and layers (barren plateaus), no training |
+| `scripts/diagnose.py scan` | gradient variance vs qubits and layers (barren plateaus), no training; averaged over the effective parameters only |
 
 ## How the comparison is kept fair
 

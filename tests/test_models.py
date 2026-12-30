@@ -386,6 +386,27 @@ def test_sklearn_baselines(name):
     assert res["params"]["mixer"] == 0 and 0 <= res["selected"]["eval_acc"] <= 1
 
 
+def test_paired_test_values():
+    """Mean, std error and wins over shared seeds; t-test p, the exact sign test when every
+    seed gives the same difference, and Wilcoxon from 6 seeds."""
+    from scipy import stats
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"))
+    from summarize import paired_test
+    a, b = {0: 0.8, 1: 0.7, 2: 0.9, 9: 0.5}, {0: 0.7, 1: 0.7, 2: 0.6}   # seed 9 has no partner
+    r = paired_test(a, b)
+    assert r["n"] == 3 and r["wins"] == 2
+    assert r["mean"] == pytest.approx((0.1 + 0.0 + 0.3) / 3)
+    assert r["se"] == pytest.approx(stats.sem([0.1, 0.0, 0.3]))
+    assert r["p_t"] == pytest.approx(stats.ttest_rel([0.8, 0.7, 0.9], [0.7, 0.7, 0.6]).pvalue)
+    assert r["p_w"] != r["p_w"]                                          # NaN below 6 seeds
+    same = paired_test({s: 0.6 for s in range(4)}, {s: 0.5 for s in range(4)})
+    assert same["p_t"] == pytest.approx(2 * 0.5 ** 4)                   # exact sign test, not 0
+    assert paired_test({0: 0.5, 1: 0.5}, {0: 0.5, 1: 0.5})["p_t"] == 1.0
+    d = [0.01, 0.02, -0.005, 0.03, 0.015, 0.025]
+    w = paired_test({s: 0.5 + x for s, x in enumerate(d)}, {s: 0.5 for s in range(6)})
+    assert w["p_w"] == pytest.approx(stats.wilcoxon(d).pvalue)
+
+
 def test_holm():
     from scripts.summarize import holm
     assert holm([0.01, 0.04, 0.03]) == pytest.approx([0.03, 0.06, 0.06])

@@ -29,7 +29,6 @@ steps: 300
 eval_every: 50
 lr: 0.0005
 mixer_lr: 0.01
-log_every: 10
 seed: 0
 prompt: "The history of quantum computing"
 max_new_tokens: 40

@@ -357,10 +357,13 @@ protocol; `smoke_*.yaml` run offline.
 | `steps`, `eval_every`, `batch_size` | training budget (classification single runs also accept `epochs`) |
 | `lr`, `mixer_lr`, `weight_decay` | learning rates (non-mixer / mixer) and AdamW decay of non-mixer weights |
 | `mixer_l2`, `fourier_spectral`, `fourier_rank`, `mixer_hidden` | regularisation and size of classical mixers |
+| `fourier_degree`, `fourier_spectral_power` | Fourier mixers: highest frequency per input (default: the circuit's own) and the power p of the spectral penalty (default 2) |
+| `sk_C_grid` / `sk_C` | scikit-learn baselines: the C values tried on validation (default 0.01 … 100), or the one C without a validation split |
 | `adapter_layers`, `gate_init` | LM: how many final blocks get an adapter; initial gate (0 = identity) |
 | `torch_dtype` | backbone precision, default `float32` (always passed explicitly: transformers ≥ 5 would otherwise load SmolLM2 in the bfloat16 it is stored in); `float16`/`bfloat16` halve backbone memory, adapters stay fp32 |
 | `unfreeze_last_n` | also train the backbone's last k blocks (off in the study); they are saved with the run's weights |
-| `output_dir`, `cache_embeddings`, `cache_dir` | where runs and cached embeddings go |
+| `output_dir`, `cache_embeddings`, `cache_dir`, `token_cache_dir` | where runs, cached embeddings and (LM) tokenized corpora go |
+| `torch_device` | force a device (`cpu`, `cuda:1`); default: the GPU when PyTorch sees one |
 
 ## Code map
 

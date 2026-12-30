@@ -115,7 +115,7 @@ interrupt and rerun the same stage to continue.
 
 | stage | what it does | needs | writes |
 |---|---|---|---|
-| 0 | one run of each model at the largest size, to plan time on your GPU | – | `results/timing*.csv` |
+| 0 | one run of each model at the largest size, then prints how long stages 2, 3, 5, 6 and 7 will take on this machine | – | `results/timing*.csv` |
 | 1 | pilot: 1 seed, 2 sizes, no tuning; checks the whole pipeline | – | `results/pilot.md` |
 | 2 | **RQ1**: every model × 6 sizes × 10 seeds, tuned | – | `results/main.md`, `.png` |
 | 3 | mechanism: depth, circuit type, entanglement, width, init (reported with stage 2's models once stage 2 has run) | – | `results/mechanism.md` |
@@ -139,7 +139,17 @@ LM_SEEDS="0 1" LM_NS="8 128" bash scripts/run_poc.sh 6
 ```
 
 An LM run costs roughly 100× a head run, which is why the LM stages use fewer seeds
-and a smaller tuning grid. Check stage 0 before committing to a full sweep.
+and a smaller tuning grid. Check stage 0 before committing to a full sweep: it multiplies
+each model's timed run by its number of runs and tuning trials (training time only; models
+it did not time, such as `quantum_head@n_layers=4`, are given their base model's time and
+marked). Stage 0 uses the same `NS`/`SEEDS`/`LM_*` variables, so run it with the values you
+plan to use. The same estimate for any sweep, without running it:
+
+```bash
+python scripts/low_data_sweep.py --config configs/poc_sst2.yaml --tune lr=3e-4,1e-3,3e-3 \
+  --models quantum_head fourier_head --n-train 16 64 256 --seeds 0 1 2 --out results/x.csv \
+  --estimate results/timing.csv
+```
 
 On Windows, run the stages from Git Bash or WSL. Reports are written as UTF-8, and
 consoles that cannot show Δ or ρ get a `?` instead of a crash. A CSV written by an
@@ -149,9 +159,9 @@ The scripts behind the stages can be used directly:
 
 | script | does |
 |---|---|
-| `scripts/low_data_sweep.py` | every model × `--n-train` × `--seeds` → one CSV row each; `--tune` / `--tune-model` grids chosen on validation; model variants as `name@key=value,…` |
+| `scripts/low_data_sweep.py` | every model × `--n-train` × `--seeds` → one CSV row each; `--tune` / `--tune-model` grids chosen on validation; model variants as `name@key=value,…`; `--estimate timing.csv` prints the sweep's time without running it |
 | `scripts/summarize.py` | CSV(s) → markdown report + plots (pass several CSVs to pool them) |
-| `scripts/diagnose.py run` | analyses saved quantum runs (classification or LM, auto-detected) |
+| `scripts/diagnose.py run` | analyses saved quantum runs (classification or LM, auto-detected; other runs are skipped) |
 | `scripts/diagnose.py scan` | gradient variance vs qubits and layers (barren plateaus), no training |
 
 ## How the comparison is kept fair

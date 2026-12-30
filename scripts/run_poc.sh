@@ -62,26 +62,45 @@ RQ2_GRID="fourier_l2_head:mixer_l2=0.00001,0.0001,0.001,0.01,0.1
           fourier_lowrank_head:fourier_rank=1,2,4,8
           fourier_cp_head:fourier_rank=match,2,4,8"
 
+# The sweep of each stage, as a function so stage 0 can estimate it with the same arguments.
+sweep2() { python scripts/low_data_sweep.py --config $CFG --resume --tune $TUNE \
+             --models $BASELINES $QUANTUM --n-train $NS --seeds $SEEDS --out results/main.csv "$@"; }
+sweep3() { python scripts/low_data_sweep.py --config $CFG --resume --tune $TUNE \
+             --set output_dir=runs/poc_mechanism \
+             --models quantum_head "quantum_head@n_layers=1" "quantum_head@n_layers=4" \
+                      "quantum_head@circuit=qbnet_circuit" "quantum_head@circuit=qbnet_circuit,entangle=false" \
+                      "quantum_head@circuit=reupload_circuit" "quantum_head@circuit=reupload_circuit,entangle=false" \
+                      "quantum_head@n_qubits=4" "fourier_head@n_qubits=4" "mlp_matched_head@n_qubits=4" \
+                      "quantum_head@quantum_init_scale=1.0" \
+             --n-train 32 128 --seeds $SEEDS --out results/mechanism.csv "$@"; }
+# quantum_head@n_layers=4 doubles the circuit's parameters: a Caro-style check of
+# whether the quantum generalisation gap grows with parameter count.
+sweep5() { python scripts/low_data_sweep.py --config $CFG --resume --tune $TUNE --tune-model $RQ2_GRID \
+             --models $RQ2_MODELS "quantum_head@n_layers=4" --n-train $NS --seeds $SEEDS \
+             --out results/rq2.csv "$@"; }
+sweep6() { python scripts/low_data_sweep.py --config $LM_CFG --resume --tune $LM_TUNE \
+             --models $LM_BASELINES $LM_QUANTUM --n-train $LM_NS --seeds $LM_SEEDS --out results/lm_main.csv "$@"; }
+sweep7() { python scripts/low_data_sweep.py --config $LM_CFG --resume --tune $LM_TUNE --tune-model $LM_RQ2_GRID \
+             --models $LM_RQ2_MODELS "quantum_adapter_lm@n_layers=4" --n-train $LM_NS --seeds $LM_SEEDS \
+             --out results/lm_rq2.csv "$@"; }
+
 case "$STAGE" in
   0)  python scripts/low_data_sweep.py --config $CFG --set output_dir=null \
         --models $BASELINES $QUANTUM $RQ2_MODELS --n-train 1024 --seeds 0 --out results/timing.csv
       python scripts/low_data_sweep.py --config $LM_CFG --set output_dir=null \
         --models bottleneck_adapter_lm fourier_adapter_lm quantum_adapter_lm --n-train 512 --seeds 0 \
-        --out results/timing_lm.csv ;;
+        --out results/timing_lm.csv
+      echo
+      echo "Estimated time of each stage on this machine (from the runs above; stages 4 and 8"
+      echo "add a few minutes per analysed run). Rows already in a stage's CSV are left out."
+      for st in 2 3 5; do echo; echo "stage $st:"; sweep$st --estimate results/timing.csv; done
+      for st in 6 7; do echo; echo "stage $st:"; sweep$st --estimate results/timing_lm.csv; done ;;
   1)  python scripts/low_data_sweep.py --config $CFG --set steps=300 output_dir=runs/pilot \
         --models $BASELINES $QUANTUM --n-train 32 256 --seeds 0 --out results/pilot.csv
       python scripts/summarize.py results/pilot.csv --out results/pilot ;;
-  2)  python scripts/low_data_sweep.py --config $CFG --resume --tune $TUNE \
-        --models $BASELINES $QUANTUM --n-train $NS --seeds $SEEDS --out results/main.csv
+  2)  sweep2
       python scripts/summarize.py results/main.csv --out results/main ;;
-  3)  python scripts/low_data_sweep.py --config $CFG --resume --tune $TUNE \
-        --set output_dir=runs/poc_mechanism \
-        --models quantum_head "quantum_head@n_layers=1" "quantum_head@n_layers=4" \
-                 "quantum_head@circuit=qbnet_circuit" "quantum_head@circuit=qbnet_circuit,entangle=false" \
-                 "quantum_head@circuit=reupload_circuit" "quantum_head@circuit=reupload_circuit,entangle=false" \
-                 "quantum_head@n_qubits=4" "fourier_head@n_qubits=4" "mlp_matched_head@n_qubits=4" \
-                 "quantum_head@quantum_init_scale=1.0" \
-        --n-train 32 128 --seeds $SEEDS --out results/mechanism.csv
+  3)  sweep3
       # pooled with stage 2 when it exists: the variants then meet the real baselines and the
       # 8-qubit Fourier surrogate (its quantum_head rows are replaced by this stage's, same config)
       if [[ -f results/main.csv ]]; then POOL=results/main.csv; else POOL=; fi
@@ -95,18 +114,12 @@ case "$STAGE" in
       python scripts/diagnose.py run "${FILES[@]}" --out results/diagnostics.json
       python scripts/diagnose.py scan --qubits 2 4 6 8 10 12 --layers 1 2 4 --out results/grad_scan.csv ;;
   5)  # RQ2 (needs stage 2): pooled with results/main.csv so quantum runs are reused.
-      # quantum_head@n_layers=4 doubles the circuit's parameters: a Caro-style check of
-      # whether the quantum generalisation gap grows with parameter count.
-      python scripts/low_data_sweep.py --config $CFG --resume --tune $TUNE --tune-model $RQ2_GRID \
-        --models $RQ2_MODELS "quantum_head@n_layers=4" --n-train $NS --seeds $SEEDS --out results/rq2.csv
+      sweep5
       python scripts/summarize.py results/main.csv results/rq2.csv --out results/rq2 ;;
-  6)  python scripts/low_data_sweep.py --config $LM_CFG --resume --tune $LM_TUNE \
-        --models $LM_BASELINES $LM_QUANTUM --n-train $LM_NS --seeds $LM_SEEDS --out results/lm_main.csv
+  6)  sweep6
       python scripts/summarize.py results/lm_main.csv --out results/lm_main ;;
   7)  # needs stage 6; pooled so the quantum runs are reused
-      python scripts/low_data_sweep.py --config $LM_CFG --resume --tune $LM_TUNE --tune-model $LM_RQ2_GRID \
-        --models $LM_RQ2_MODELS "quantum_adapter_lm@n_layers=4" --n-train $LM_NS --seeds $LM_SEEDS \
-        --out results/lm_rq2.csv
+      sweep7
       python scripts/summarize.py results/lm_main.csv results/lm_rq2.csv --out results/lm_rq2 ;;
   8)  RUNS=$(output_dir "$LM_CFG")
       LAST="${LM_NS##* }"

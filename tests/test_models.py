@@ -146,11 +146,13 @@ def test_sweep_summarize_diagnose_pipeline(tmp_path):
     subprocess.run([py, "scripts/summarize.py", str(csv_path), "--out", str(tmp_path / "sum")],
                    cwd=root, env=env, check=True, capture_output=True)
     assert (tmp_path / "sum.md").exists() and (tmp_path / "sum.png").exists()
-    subprocess.run([py, "scripts/diagnose.py", "run", str(runs / "quantum_noent_head_n32_s0.json"),
-                    "--out", str(tmp_path / "d.json")],
+    subprocess.run([py, "scripts/diagnose.py", "run", str(runs / "fourier_head_n32_s0.json"),  # skipped
+                    str(runs / "quantum_noent_head_n32_s0.json"), "--out", str(tmp_path / "d.json")],
                    cwd=root, env=env, check=True, capture_output=True)
     import json
-    rep = json.load(open(tmp_path / "d.json"))[0]
+    reps = json.load(open(tmp_path / "d.json"))
+    assert len(reps) == 1
+    rep = reps[0]
     assert rep["entangle"] is False
     assert rep["meyer_wallach_trained"]["mean"] == pytest.approx(0.0, abs=1e-6)
 
@@ -585,6 +587,15 @@ def test_real_classification_path(hf_assets, tmp_path):
     assert 0.0 <= sk["final"]["eval_acc"] <= 1.0 and len(os.listdir(tmp_path / "emb")) == 3
 
 
+def test_random_backbone_embeddings_are_cached_per_seed(hf_assets, tmp_path):
+    """A random backbone differs per seed, so its eval embeddings must not be shared."""
+    from train_classifier import _cache_key
+    real = {"backbone": hf_assets["bert"], "dataset": {"name": hf_assets["sst2"]}, "n_train": 16}
+    rand = {**real, "random_backbone": ENC}
+    assert _cache_key({**real, "seed": 0}, "eval") == _cache_key({**real, "seed": 1}, "eval")
+    assert _cache_key({**rand, "seed": 0}, "eval") != _cache_key({**rand, "seed": 1}, "eval")
+
+
 @pytest.mark.parametrize("dtype", ["float16", "bfloat16"])
 def test_half_precision_classification_backbone(hf_assets, tmp_path, dtype):
     """torch_dtype halves the backbone only: embeddings reach the float32 head as float32."""
@@ -619,6 +630,26 @@ def test_all_training_data_with_a_validation_set(hf_assets):
     n_all = len(load_classification({**cfg, "n_val": None}, tok)["train"][0])
     d = load_classification(cfg, tok)
     assert len(d["val"][0]) == 10 and len(d["train"][0]) == n_all - 10
+
+
+def test_sweep_estimate_counts_trials_and_skips_finished_rows(tmp_path):
+    """--estimate runs nothing; it multiplies each model's timed run by its number of trials."""
+    import subprocess
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    timing = tmp_path / "timing.csv"
+    timing.write_text("label,train_seconds\nquantum_head,10\nlinear_head,2\n")
+    out = tmp_path / "main.csv"
+    out.write_text("label,n_train,seed\nquantum_head,16,0\n")  # one finished row
+    cmd = [sys.executable, "scripts/low_data_sweep.py", "--config", "configs/smoke_test.yaml", "--resume",
+           "--set", "n_val=8", "--tune", "lr=1e-3,3e-3", "mixer_lr=1e-3,1e-2", "--models", "quantum_head", "linear_head",
+           "quantum_head@n_layers=4", "--n-train", "16", "32", "--seeds", "0", "--out", str(out),
+           "--estimate", str(timing)]
+    text = subprocess.run(cmd, cwd=root, check=True, capture_output=True, text=True).stdout
+    # quantum: 1 run left x 4 trials x 10 s; linear: 2 x 2 (no mixer_lr axis) x 2 s;
+    # n_layers=4 is not timed, so it gets quantum_head's time: 2 x 4 x 10 s
+    assert "5 runs to do, 16 trainings with tuning, about 2 min" in text
+    assert "time of quantum_head" in text
+    assert out.read_text() == "label,n_train,seed\nquantum_head,16,0\n"  # nothing was written
 
 
 def test_config_overriding_what_defines_a_model_is_warned_about():

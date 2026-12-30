@@ -183,6 +183,71 @@ TRIAL_FIELDS = ["label", "n_train", "seed", "hp", "val_acc", "sel_acc", "final_a
                 "final_loss"]
 
 
+def n_trials(grid, has_mixer):
+    """Number of runs ``run_tuned`` makes for this grid (no mixer: the mixer_lr axis is dropped)."""
+    total = 1
+    for k, values in grid.items():
+        if has_mixer or k != "mixer_lr":
+            total *= len({str(v) for v in values})
+    return total
+
+
+def has_mixer(name):
+    """Whether a registry model has mixer weights (the mixer_lr axis then matters)."""
+    from models import MODEL_REGISTRY
+    if name in SKLEARN_MODELS:
+        return False
+    return MODEL_REGISTRY[name].defaults.get("mixer") not in (None, "identity")
+
+
+def estimate(todo, grid, model_grid, timing_paths, out):
+    """Print how long the runs in ``todo`` [(n, seed, spec)] would take, from the per-run
+    times of a stage-0 timing sweep (one untuned run per model at the largest size)."""
+    seconds = {}
+    for path in timing_paths:
+        with open(path, newline="", encoding="utf-8") as f:
+            for r in csv.DictReader(f):
+                seconds[r["label"]] = float(r["train_seconds"])
+    if not seconds:
+        raise SystemExit(f"--estimate: no timings in {timing_paths}")
+    by_family = {}
+    for lab, t in seconds.items():
+        fam = "quantum" if "quantum" in lab else "fourier" if "fourier" in lab else "other"
+        by_family.setdefault(fam, []).append(t)
+
+    def per_run(spec, name):  # (seconds per training, how it was obtained)
+        if spec in seconds:
+            return seconds[spec], ""
+        if name in seconds:
+            return seconds[name], f"  (time of {name})"
+        fam = "quantum" if "quantum" in name else "fourier" if "fourier" in name else "other"
+        pool = by_family.get(fam) or list(seconds.values())
+        return sorted(pool)[len(pool) // 2], "  (not timed: median of similar models)"
+
+    rows, how = {}, {}
+    for n, seed, spec in todo:
+        name, _ = parse_spec(spec)
+        g = {**grid, **model_grid.get(name, {})}
+        k = n_trials(g, has_mixer(name)) if g and name not in SKLEARN_MODELS else 1
+        t, how[spec] = per_run(spec, name)
+        runs, trials, total = rows.get(spec, (0, 0, 0.0))
+        rows[spec] = (runs + 1, trials + k, total + k * t)
+    total = sum(v[2] for v in rows.values())
+    print(f"{out}: {sum(v[0] for v in rows.values())} runs to do, {sum(v[1] for v in rows.values())} "
+          f"trainings with tuning, about {_duration(total)}")
+    width = max(map(len, rows), default=0)
+    for spec, (runs, trials, t) in sorted(rows.items(), key=lambda kv: -kv[1][2]):
+        print(f"  {spec:{width}s}  {runs:4d} runs x {trials / runs:3.0f} trials  {_duration(t):>7s}{how[spec]}")
+
+
+def _duration(seconds):
+    if seconds < 90:
+        return f"{seconds:.0f} s"
+    if seconds < 5400:
+        return f"{seconds / 60:.0f} min"
+    return f"{seconds / 3600:.1f} h"
+
+
 def open_csv(path, fields, resume):
     """Open ``path`` to append rows with ``fields``; return (file, writer, existing rows).
 
@@ -227,6 +292,9 @@ def main():
     p.add_argument("--keep-trial-weights", action="store_true",
                    help="keep every tuning trial's weights (default: only the chosen trial's, under the "
                         "run's own name; trial JSONs are always kept)")
+    p.add_argument("--estimate", nargs="+", metavar="TIMING_CSV",
+                   help="run nothing: print how long this sweep would take, from the per-run times in a "
+                        "timing sweep's CSV (run_poc.sh stage 0); with --resume, finished rows are left out")
     args = p.parse_args()
     console_safe()
 
@@ -239,6 +307,15 @@ def main():
         model_grid.setdefault(m, {}).update(parse_tune([kv]))
     if (grid or model_grid) and not base.get("n_val"):
         raise SystemExit("--tune needs a validation split: set n_val in the config")
+    if args.estimate:  # read-only: nothing is run or written
+        done = set()
+        if args.resume and os.path.exists(args.out):
+            with open(args.out, newline="", encoding="utf-8") as f:
+                done = {(r["label"], int(r["n_train"]), int(r["seed"])) for r in csv.DictReader(f)}
+        todo = [(n, seed, spec) for n in args.n_train for seed in args.seeds for spec in args.models
+                if (spec, n, seed) not in done]
+        estimate(todo, grid, model_grid, args.estimate, args.out)
+        return
     os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
     trials_path = os.path.splitext(args.out)[0] + ".trials.csv"
     trials_f, trials, _ = open_csv(trials_path, TRIAL_FIELDS, args.resume)

@@ -102,7 +102,11 @@ def _apply_matrix(psi, U, wires, n):
 def expval_z(psi, n_qubits):
     """<Z_i> for each qubit: [N, n_qubits] (psi [N, 2, ..., 2] or [N, 2^n])."""
     prob = (psi.real ** 2 + psi.imag ** 2).reshape(psi.shape[0], -1)
-    return prob @ _z_signs(n_qubits, prob.device, prob.dtype)
+    if n_qubits <= 16:  # one matrix product against the [2^n, n] table of Z eigenvalues
+        return prob @ _z_signs(n_qubits, prob.device, prob.dtype)
+    N = prob.shape[0]   # wider: the table would be large, so take each qubit's marginal
+    marg = [prob.view(N, 2 ** i, 2, -1).sum((1, 3)) for i in range(n_qubits)]
+    return torch.stack([m[:, 0] - m[:, 1] for m in marg], dim=1)
 
 
 def _z_signs(n, device, dtype):

@@ -100,6 +100,8 @@ def effective_rank(x):
 # ---------------------------------------------------------------------------
 # 1. Trained-model analysis
 # ---------------------------------------------------------------------------
+class NotQuantum(Exception):
+    """The run's model has no quantum mixer (nothing to diagnose)."""
 def analyze_run(json_path, max_points=2000):
     from data import load_classification
     from models import get_model
@@ -122,7 +124,7 @@ def analyze_run(json_path, max_points=2000):
     model.eval()
     config = {**config, **model.config}
     if not hasattr(model, "mixer") or not hasattr(model.mixer, "qnode"):
-        raise SystemExit("diagnose run: this model has no quantum mixer")
+        raise NotQuantum(json_path)
 
     # the embedding cache holds frozen-backbone features; a fine-tuned backbone must re-encode
     all_feats = get_features(model, data, {**config, "use_cache": config.get("use_cache", True)
@@ -250,7 +252,7 @@ def analyze_lm_run(json_path, max_tokens=2048, max_fit_tokens=8192, seed=0):
     model.eval()
     config = {**config, **model.config}
     if not all(hasattr(a, "mixer") and hasattr(a.mixer, "qnode") for a in model.adapters):
-        raise SystemExit("diagnose run: this model has no quantum mixer")
+        raise NotQuantum(json_path)
 
     ebs = config.get("eval_batch_size", 8)
     eval_loader = DataLoader(TensorDataset(blocks["eval"]), batch_size=ebs)
@@ -383,11 +385,17 @@ def main():
     reports = []
     for i, j in enumerate(args.json, 1):
         print(f"[{i}/{len(args.json)}] analysing {j}", file=sys.stderr, flush=True)
-        rep = analyze_lm_run(j) if load_json(j).get("task") == "lm" else analyze_run(j)
+        try:
+            rep = analyze_lm_run(j) if load_json(j).get("task") == "lm" else analyze_run(j)
+        except NotQuantum:
+            print(f"  skipped: {j} is not a quantum run (no circuit to analyse)", file=sys.stderr)
+            continue
         print(json.dumps(rep, indent=2), flush=True)
         reports.append(rep)
         if args.out:  # saved after every run, so an interrupted batch keeps what it finished
             save_json(reports, args.out)
+    if not reports:
+        raise SystemExit("diagnose run: none of the given runs has a quantum mixer")
 
 
 if __name__ == "__main__":

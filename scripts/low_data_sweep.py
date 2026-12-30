@@ -36,7 +36,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from circuits import max_frequency  # noqa: E402
 from models import LM_REGISTRY, SKLEARN_MODELS  # noqa: E402
 from train_classifier import run as run_classifier  # noqa: E402
-from utils import console_safe, load_config, parse_yaml  # noqa: E402
+from utils import console_safe, load_config, parse_yaml, report_device  # noqa: E402
 
 DEFAULT_MODELS = ["linear_head", "mlp_head", "mlp_matched_head", "fourier_head", "fourier_sep_head",
                   "compress_only_head", "quantum_noent_head", "quantum_head"]
@@ -299,6 +299,8 @@ def main():
 
     base = load_config(args.config, args.set)
     base["verbose"] = False
+    if not args.estimate:
+        report_device(base)
     grid = parse_tune(args.tune)
     model_grid = {}
     for item in args.tune_model:

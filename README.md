@@ -88,6 +88,12 @@ classification embeddings are computed once and cached, so a sweep only trains h
 
 ## Quickstart
 
+For the GPU, install a CUDA build of PyTorch first; pick your OS, pip and a CUDA version
+your driver supports at https://pytorch.org/get-started/locally/. On Windows a plain
+`pip install torch` (which `requirements.txt` would otherwise do) is CPU-only, and
+everything then runs on the CPU. Each run and sweep prints the device it uses
+(`device: cuda:0 (NVIDIA GeForce RTX 2050)`).
+
 ```bash
 pip install -r requirements.txt
 pytest -q                                                    # offline, ~1 min, no downloads
@@ -151,7 +157,9 @@ python scripts/low_data_sweep.py --config configs/poc_sst2.yaml --tune lr=3e-4,1
   --estimate results/timing.csv
 ```
 
-On Windows, run the stages from Git Bash or WSL. Reports are written as UTF-8, and
+On Windows, run the stages from Git Bash or WSL. The script runs `python` (or `python3`
+when there is no `python`, as on a stock Ubuntu/WSL); `PYTHON=path/to/python` picks another
+interpreter, e.g. the one of a venv that is not activated. Reports are written as UTF-8, and
 consoles that cannot show Δ or ρ get a `?` instead of a crash. A CSV written by an
 older version of the sweep is migrated to the current columns when you `--resume`.
 

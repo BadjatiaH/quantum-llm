@@ -23,9 +23,12 @@ LM_CFG="${LM_CFG:-configs/poc_lm.yaml}"
 LM_SEEDS="${LM_SEEDS:-0 1 2 3 4}"
 LM_NS="${LM_NS:-8 32 128 512}"         # training blocks of 128 tokens: 1k .. 65k tokens
 mkdir -p results
+# `python` (Git Bash on Windows, venvs, conda); `python3` where only that exists (stock
+# Ubuntu / WSL without a venv); PYTHON=/path/to/python to choose another interpreter
+PY="${PYTHON:-$(command -v python || command -v python3 || echo python)}"
 
 output_dir() {  # where a config's sweeps save their runs (diagnose.py reads them from there)
-  python -c 'import sys, yaml; print(yaml.safe_load(open(sys.argv[1])).get("output_dir") or "")' "$1"
+  "$PY" -c 'import sys, yaml; print(yaml.safe_load(open(sys.argv[1])).get("output_dir") or "")' "$1"
 }
 ends() {  # first, middle and last of a list of sizes
   local a=($1); local k=${#a[@]}
@@ -63,9 +66,9 @@ RQ2_GRID="fourier_l2_head:mixer_l2=0.00001,0.0001,0.001,0.01,0.1
           fourier_cp_head:fourier_rank=match,2,4,8"
 
 # The sweep of each stage, as a function so stage 0 can estimate it with the same arguments.
-sweep2() { python scripts/low_data_sweep.py --config $CFG --resume --tune $TUNE \
+sweep2() { "$PY" scripts/low_data_sweep.py --config $CFG --resume --tune $TUNE \
              --models $BASELINES $QUANTUM --n-train $NS --seeds $SEEDS --out results/main.csv "$@"; }
-sweep3() { python scripts/low_data_sweep.py --config $CFG --resume --tune $TUNE \
+sweep3() { "$PY" scripts/low_data_sweep.py --config $CFG --resume --tune $TUNE \
              --set output_dir=runs/poc_mechanism \
              --models quantum_head "quantum_head@n_layers=1" "quantum_head@n_layers=4" \
                       "quantum_head@circuit=qbnet_circuit" "quantum_head@circuit=qbnet_circuit,entangle=false" \
@@ -75,19 +78,19 @@ sweep3() { python scripts/low_data_sweep.py --config $CFG --resume --tune $TUNE 
              --n-train 32 128 --seeds $SEEDS --out results/mechanism.csv "$@"; }
 # quantum_head@n_layers=4 doubles the circuit's parameters: a Caro-style check of
 # whether the quantum generalisation gap grows with parameter count.
-sweep5() { python scripts/low_data_sweep.py --config $CFG --resume --tune $TUNE --tune-model $RQ2_GRID \
+sweep5() { "$PY" scripts/low_data_sweep.py --config $CFG --resume --tune $TUNE --tune-model $RQ2_GRID \
              --models $RQ2_MODELS "quantum_head@n_layers=4" --n-train $NS --seeds $SEEDS \
              --out results/rq2.csv "$@"; }
-sweep6() { python scripts/low_data_sweep.py --config $LM_CFG --resume --tune $LM_TUNE \
+sweep6() { "$PY" scripts/low_data_sweep.py --config $LM_CFG --resume --tune $LM_TUNE \
              --models $LM_BASELINES $LM_QUANTUM --n-train $LM_NS --seeds $LM_SEEDS --out results/lm_main.csv "$@"; }
-sweep7() { python scripts/low_data_sweep.py --config $LM_CFG --resume --tune $LM_TUNE --tune-model $LM_RQ2_GRID \
+sweep7() { "$PY" scripts/low_data_sweep.py --config $LM_CFG --resume --tune $LM_TUNE --tune-model $LM_RQ2_GRID \
              --models $LM_RQ2_MODELS "quantum_adapter_lm@n_layers=4" --n-train $LM_NS --seeds $LM_SEEDS \
              --out results/lm_rq2.csv "$@"; }
 
 case "$STAGE" in
-  0)  python scripts/low_data_sweep.py --config $CFG --set output_dir=null \
+  0)  "$PY" scripts/low_data_sweep.py --config $CFG --set output_dir=null \
         --models $BASELINES $QUANTUM $RQ2_MODELS --n-train 1024 --seeds 0 --out results/timing.csv
-      python scripts/low_data_sweep.py --config $LM_CFG --set output_dir=null \
+      "$PY" scripts/low_data_sweep.py --config $LM_CFG --set output_dir=null \
         --models bottleneck_adapter_lm fourier_adapter_lm quantum_adapter_lm --n-train 512 --seeds 0 \
         --out results/timing_lm.csv
       echo
@@ -95,36 +98,36 @@ case "$STAGE" in
       echo "add a few minutes per analysed run). Rows already in a stage's CSV are left out."
       for st in 2 3 5; do echo; echo "stage $st:"; sweep$st --estimate results/timing.csv; done
       for st in 6 7; do echo; echo "stage $st:"; sweep$st --estimate results/timing_lm.csv; done ;;
-  1)  python scripts/low_data_sweep.py --config $CFG --set steps=300 output_dir=runs/pilot \
+  1)  "$PY" scripts/low_data_sweep.py --config $CFG --set steps=300 output_dir=runs/pilot \
         --models $BASELINES $QUANTUM --n-train 32 256 --seeds 0 --out results/pilot.csv
-      python scripts/summarize.py results/pilot.csv --out results/pilot ;;
+      "$PY" scripts/summarize.py results/pilot.csv --out results/pilot ;;
   2)  sweep2
-      python scripts/summarize.py results/main.csv --out results/main ;;
+      "$PY" scripts/summarize.py results/main.csv --out results/main ;;
   3)  sweep3
       # pooled with stage 2 when it exists: the variants then meet the real baselines and the
       # 8-qubit Fourier surrogate (its quantum_head rows are replaced by this stage's, same config)
       if [[ -f results/main.csv ]]; then POOL=results/main.csv; else POOL=; fi
-      python scripts/summarize.py $POOL results/mechanism.csv --out results/mechanism ;;
+      "$PY" scripts/summarize.py $POOL results/mechanism.csv --out results/mechanism ;;
   4)  # Includes the Fourier surrogate: can a classical model in the circuit's exact basis,
       # fitted to the trained circuit (oracle) or to the training points only (data), replace it?
       # Runs of stage 2 at the smallest, middle and largest n_train.
       RUNS=$(output_dir "$CFG")
       mapfile -t FILES < <(runs_of quantum_head "$(ends "$NS")" "$RUNS"; runs_of quantum_noent_head "$(middle "$NS")" "$RUNS")
       [[ ${#FILES[@]} -gt 0 ]] || { echo "no saved quantum_head runs in '$RUNS': run stage 2 first"; exit 1; }
-      python scripts/diagnose.py run "${FILES[@]}" --out results/diagnostics.json
-      python scripts/diagnose.py scan --qubits 2 4 6 8 10 12 --layers 1 2 4 --out results/grad_scan.csv ;;
+      "$PY" scripts/diagnose.py run "${FILES[@]}" --out results/diagnostics.json
+      "$PY" scripts/diagnose.py scan --qubits 2 4 6 8 10 12 --layers 1 2 4 --out results/grad_scan.csv ;;
   5)  # RQ2 (needs stage 2): pooled with results/main.csv so quantum runs are reused.
       sweep5
-      python scripts/summarize.py results/main.csv results/rq2.csv --out results/rq2 ;;
+      "$PY" scripts/summarize.py results/main.csv results/rq2.csv --out results/rq2 ;;
   6)  sweep6
-      python scripts/summarize.py results/lm_main.csv --out results/lm_main ;;
+      "$PY" scripts/summarize.py results/lm_main.csv --out results/lm_main ;;
   7)  # needs stage 6; pooled so the quantum runs are reused
       sweep7
-      python scripts/summarize.py results/lm_main.csv results/lm_rq2.csv --out results/lm_rq2 ;;
+      "$PY" scripts/summarize.py results/lm_main.csv results/lm_rq2.csv --out results/lm_rq2 ;;
   8)  RUNS=$(output_dir "$LM_CFG")
       LAST="${LM_NS##* }"
       mapfile -t FILES < <(runs_of quantum_adapter_lm "$(ends "$LM_NS")" "$RUNS"; runs_of quantum_noent_adapter_lm "$LAST" "$RUNS")
       [[ ${#FILES[@]} -gt 0 ]] || { echo "no saved quantum_adapter_lm runs in '$RUNS': run stage 6 first"; exit 1; }
-      python scripts/diagnose.py run "${FILES[@]}" --out results/lm_diagnostics.json ;;
+      "$PY" scripts/diagnose.py run "${FILES[@]}" --out results/lm_diagnostics.json ;;
   *)  echo "usage: $0 {0|1|2|3|4|5|6|7|8}"; exit 1 ;;
 esac

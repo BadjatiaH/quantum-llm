@@ -52,7 +52,9 @@ def cli(description):
     p.add_argument("--config", help="YAML config file")
     p.add_argument("--set", nargs="*", default=[], metavar="KEY=VALUE", help="config overrides")
     args = p.parse_args()
-    return load_config(args.config, args.set)
+    config = load_config(args.config, args.set)
+    report_device(config)
+    return config
 
 
 def set_seed(seed):
@@ -65,6 +67,21 @@ def pick_device(config):
     if config.get("torch_device"):
         return torch.device(config["torch_device"])
     return torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+
+def report_device(config):
+    """Say once which device the runs will use: on Windows, ``pip install torch`` gives a
+    CPU-only build, and everything then runs (slowly) on the CPU without complaint."""
+    device = pick_device(config)
+    if device.type == "cuda":
+        print(f"device: {device} ({torch.cuda.get_device_name(device)})", flush=True)
+    elif config.get("torch_device"):
+        print(f"device: {device}", flush=True)
+    else:
+        why = ("this PyTorch build has no CUDA support (install a CUDA build, see the README)"
+               if torch.version.cuda is None else "PyTorch sees no CUDA device")
+        print(f"device: cpu - {why}", flush=True)
+    return device
 
 
 def param_groups(model, lr, mixer_lr=None, weight_decay=0.0):

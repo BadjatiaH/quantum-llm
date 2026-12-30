@@ -587,7 +587,7 @@ models/
 circuits/
   library.py         circuit definitions (gates only; entangle=False drops two-qubit gates)
   __init__.py        registry, get_circuit(), PennyLane devices, Fourier degree,
-                     effective parameter counts
+                     effective parameters and cross-qubit terms (measured per circuit shape)
   torch_sim.py       built-in batched statevector simulator (device: torch)
 scripts/
   run_poc.sh         the study's stages
@@ -616,6 +616,7 @@ trial, reports, figures), `cache/` (embeddings, tokenized corpora).
 | mixer | the part that maps the angles to n_qubits outputs: a circuit or a classical stand-in; the only part that differs between compared models |
 | qubit, ⟨Z⟩ | a quantum bit; ⟨Z⟩ is the expected value of measuring it, in [−1, 1] |
 | entanglement, product state | correlations between qubits that only two-qubit gates create; a circuit without them produces a product state, each qubit on its own |
+| cross-qubit terms | parts of a function that multiply different inputs' terms, e.g. cos x₁ · sin x₂; a circuit can only produce them through entanglement |
 | Fourier surrogate | a classical model built on the same Fourier terms the circuit can produce |
 | function class | the set of functions a model can represent |
 | inductive bias | which functions in its class a model finds easy to learn, before seeing data |

@@ -1,13 +1,10 @@
-"""Quantum circuit registry.
-
-Mirrors the ``get_circuit(config) -> (qnode, weight_shapes)`` interface used by
-the segmentation codebase.
+"""Quantum circuit registry: ``get_circuit(config) -> (qnode, weight_shapes)``.
 
 Every qnode takes ``inputs`` of shape ``[N, n_qubits]`` (or ``[n_qubits]``),
 already scaled to rotation angles, plus its weight tensors as keyword arguments.
 By default it returns a tuple of ``n_qubits`` Pauli-Z expectation values, each
-of shape ``[N]``. Batching uses PennyLane parameter broadcasting, so one call
-evaluates all N circuits.
+of shape ``[N]``. One call evaluates all N circuits: PennyLane parameter
+broadcasting, or the built-in simulator's batched state (``device: torch``).
 """
 import pennylane as qml
 

@@ -17,7 +17,6 @@ Metric: mean token cross-entropy (nats/token); perplexity = exp(loss).
 import contextlib
 import json
 import math
-import os
 import time
 
 import torch
@@ -25,7 +24,8 @@ from torch.utils.data import DataLoader, TensorDataset
 
 from data import load_lm_blocks
 from models import count_parameters, get_model, model_name
-from utils import cli, mixer_lr, param_groups, pick_device, save_json, set_seed
+from models.backbone import tokenizer_for
+from utils import cli, mixer_lr, param_groups, pick_device, save_run, set_seed
 
 
 @torch.no_grad()
@@ -38,10 +38,6 @@ def mean_loss(model, loader, device):
         total += model(x, labels=x).loss.item() * len(x)
         n += len(x)
     return total / n
-
-
-def perplexity(model, loader, device):
-    return math.exp(mean_loss(model, loader, device))
 
 
 @contextlib.contextmanager
@@ -66,11 +62,7 @@ def run(config):
     model_name(config)  # fail before any data is loaded
     set_seed(config.get("seed", 0))
     device = pick_device(config)
-    tokenizer = None
-    if not config.get("synthetic"):
-        from models.backbone import load_tokenizer
-        tokenizer = load_tokenizer(config)
-
+    tokenizer = tokenizer_for(config)
     blocks = load_lm_blocks(config, tokenizer)
     bs, ebs = config.get("batch_size", 4), config.get("eval_batch_size", 8)
     # its own generator: every adapter at a (size, seed) sees the same batches in the same order
@@ -123,8 +115,8 @@ def run(config):
             history.append(m)
             if m["eval_loss"] < best["loss"]:
                 best = {"loss": m["eval_loss"], "step": step}
-            if "val_loss" in m and not math.isnan(m["val_loss"]) and (
-                    selected is None or m["val_loss"] <= selected["val_loss"]):
+            if "val_loss" in m and not math.isnan(m["val_loss"]) and (  # ties keep the earlier one
+                    selected is None or m["val_loss"] < selected["val_loss"]):
                 selected = {"step": step, "val_loss": m["val_loss"], "eval_loss": m["eval_loss"],
                             "train_loss": m["train_loss"]}
                 selected_state = model.trained_state()
@@ -153,11 +145,7 @@ def run(config):
               "final": history[-1], "selected": selected, "history": history, "steps": step,
               "train_seconds": round(time.time() - t0, 2), "sample": sample,
               "train_blocks": len(blocks["train"]), "train_tokens": int(blocks["train"].numel())}
-    if config.get("output_dir"):
-        stem = f"{config.get('run_name', config['model'])}_n{config.get('n_train')}_s{config.get('seed', 0)}"
-        save_json(result, os.path.join(config["output_dir"], stem + ".json"))
-        result["weights_path"] = os.path.join(config["output_dir"], stem + ".pt")
-        torch.save(selected_state or model.trained_state(), result["weights_path"])
+    save_run(result, config, selected_state or model.trained_state())
     return result
 
 

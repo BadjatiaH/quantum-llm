@@ -105,6 +105,7 @@ class NotQuantum(Exception):
 def analyze_run(json_path, max_points=2000):
     from data import load_classification
     from models import get_model
+    from models.backbone import tokenizer_for
     from train_classifier import get_features
     from utils import pick_device, set_seed
 
@@ -112,12 +113,7 @@ def analyze_run(json_path, max_points=2000):
     config = result["config"]
     weights_path = os.path.splitext(json_path)[0] + ".pt"
     device = pick_device(config)
-
-    tokenizer = None
-    if not config.get("synthetic"):
-        from models.backbone import load_tokenizer
-        tokenizer = load_tokenizer(config)
-    data = load_classification(config, tokenizer)
+    data = load_classification(config, tokenizer_for(config))
     set_seed(config.get("seed", 0))  # same init as training (matters for random test backbones)
     model = get_model(config).to(device)
     model.load_trained_state(torch.load(weights_path, map_location="cpu", weights_only=True))
@@ -152,7 +148,7 @@ def analyze_run(json_path, max_points=2000):
 def fourier_surrogate(model, config, eval_feats, train_feats, eval_labels, device, seed=0):
     """Replace the trained circuit with a least-squares fit in its exact Fourier
     basis; report fit quality and the head's eval accuracy with the surrogate."""
-    from models.quantum_layers import FourierMixer
+    from models.mixers import FourierMixer
     try:
         basis = FourierMixer({**config, "fourier_mode": "tensor"})
     except ValueError as e:  # basis too large for this many qubits
@@ -234,18 +230,15 @@ def analyze_lm_run(json_path, max_tokens=2048, max_fit_tokens=8192, seed=0):
 
     from data import load_lm_blocks
     from models import get_model
-    from models.quantum_layers import FourierMixer
+    from models.backbone import tokenizer_for
+    from models.mixers import FourierMixer
     from train_lm import mean_loss
     from utils import pick_device, set_seed
 
     result = load_json(json_path)
     config = result["config"]
     device = pick_device(config)
-    tokenizer = None
-    if not config.get("synthetic"):
-        from models.backbone import load_tokenizer
-        tokenizer = load_tokenizer(config)
-    blocks = load_lm_blocks(config, tokenizer)
+    blocks = load_lm_blocks(config, tokenizer_for(config))
     set_seed(config.get("seed", 0))
     model = get_model(config).to(device)
     model.load_trained_state(torch.load(os.path.splitext(json_path)[0] + ".pt", map_location="cpu", weights_only=True))

@@ -14,7 +14,7 @@ import torch
 from torch import nn
 
 from models.backbone import freeze, hidden_size, load_backbone, pool, seed_trained_part
-from models.quantum_layers import Compressor, build_mixer, mixer_penalty
+from models.mixers import Compressor, build_mixer, mixer_penalty
 from models.state import TrainedStateMixin
 
 

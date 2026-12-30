@@ -1,4 +1,12 @@
-"""Model registry, same pattern as the segmentation repo's ``MODEL_REGISTRY``."""
+"""Model registry: every model name the configs and the sweep accept.
+
+A name is a model class plus the config keys that define it (``fourier_head`` is a
+compressed head with ``mixer: fourier, fourier_mode: tensor``); ``get_model(config)``
+builds ``config["model"]`` with those defaults, the config's own keys winning.
+Classification heads are ``*_head`` (frozen encoder + head, models/classifiers.py),
+LM adapters ``*_adapter_lm`` (frozen decoder + adapters, models/adapters.py); the
+scikit-learn baselines ``*_sk`` are fitted by train_classifier.run_sklearn.
+"""
 import warnings
 
 from models.adapters import AdapterLM

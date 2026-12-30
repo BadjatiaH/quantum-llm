@@ -42,7 +42,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from circuits import max_frequency  # noqa: E402
 from models import LM_REGISTRY, MODEL_REGISTRY, SKLEARN_MODELS  # noqa: E402
 from train_classifier import run as run_classifier  # noqa: E402
-from utils import console_safe, load_config, parse_yaml, report_device  # noqa: E402
+from utils import console_safe, load_config, parse_yaml, report_device, run_stem  # noqa: E402
 
 DEFAULT_MODELS = ["linear_head", "mlp_head", "mlp_matched_head", "fourier_head", "fourier_sep_head",
                   "compress_only_head", "quantum_noent_head", "quantum_head"]
@@ -123,7 +123,7 @@ def run_tuned(cfg, grid, trials_writer, label, keep_trial_weights=False):
         if best is None or _score(res) > _score(best):
             best = res
     if out_dir:  # copy the chosen trial to the canonical name diagnose.py expects
-        stem = f"{cfg['run_name']}_n{cfg['n_train']}_s{cfg['seed']}"
+        stem = run_stem(cfg)
         src = os.path.splitext(best["weights_path"])[0]
         for ext in (".json", ".pt"):
             shutil.copyfile(src + ext, os.path.join(out_dir, stem + ext))

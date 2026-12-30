@@ -1,6 +1,7 @@
-"""Causal LMs with residual quantum adapters inside transformer blocks.
+"""Causal LMs with residual adapters (quantum or classical) after transformer blocks.
 
-A ``QuantumBottleneck`` is attached to the output of the last ``adapter_layers``
+A ``CompressedAdapter`` (or, for ``adapter_type: bottleneck``, a standard
+``BottleneckAdapter``) is attached to the output of the last ``adapter_layers``
 blocks via forward hooks, so any Hugging Face decoder (GPT-2, SmolLM, Qwen,
 Llama, Pythia...) works without editing its source. The circuit runs once per
 token: a forward pass evaluates B*T circuits per adapted layer.
@@ -12,7 +13,7 @@ import torch
 from torch import nn
 
 from models.backbone import freeze, hidden_size, load_backbone, seed_trained_part, transformer_blocks
-from models.quantum_layers import BottleneckAdapter, QuantumBottleneck, mixer_penalty
+from models.mixers import BottleneckAdapter, CompressedAdapter, mixer_penalty
 from models.state import TrainedStateMixin
 
 
@@ -36,7 +37,7 @@ class AdapterLM(TrainedStateMixin, nn.Module):
         if not 1 <= n_adapt <= len(blocks):
             raise ValueError(f"adapter_layers must be in [1, {len(blocks)}]")
         self.adapted_indices = list(range(len(blocks) - n_adapt, len(blocks)))
-        block_cls = BottleneckAdapter if config.get("adapter_type") == "bottleneck" else QuantumBottleneck
+        block_cls = BottleneckAdapter if config.get("adapter_type") == "bottleneck" else CompressedAdapter
         self.adapters = nn.ModuleList(block_cls(d_model, config) for _ in self.adapted_indices)
 
         self._hooks = [

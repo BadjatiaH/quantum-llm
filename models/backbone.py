@@ -47,6 +47,11 @@ def load_tokenizer(config):
     return tok
 
 
+def tokenizer_for(config):
+    """The backbone's tokenizer, or None for ``synthetic`` data (already token ids)."""
+    return None if config.get("synthetic") else load_tokenizer(config)
+
+
 def hidden_size(model):
     cfg = model.config
     for key in ("hidden_size", "n_embd", "d_model", "dim"):

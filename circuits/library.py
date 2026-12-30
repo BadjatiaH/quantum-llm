@@ -9,8 +9,9 @@ product state, every qubit evolves independently, and each output <Z_i> depends
 only on input i. Comparing a circuit with and without entanglement is the most
 direct test of whether entanglement is behind an advantage.
 
-NOTE: qufex and qbnet are re-implemented from the summaries in the segmentation
-repo's docstrings. If your circuits.py differs, paste your versions in here.
+QuFeX and QB-Net are re-implemented from short descriptions of the circuits, not
+from the authors' code. If you have the reference implementations, replace them
+here: a builder with the same signature is all the rest of the code needs.
 """
 import pennylane as qml
 

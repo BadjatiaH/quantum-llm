@@ -84,7 +84,7 @@ def _outputs(cfg, X, w):
 @pytest.mark.parametrize("name", list(CIRCUIT_REGISTRY))
 def test_tensor_fourier_spans_circuit(name):
     """The fourier_head basis contains every function the circuit can output."""
-    from models.quantum_layers import FourierMixer
+    from models.mixers import FourierMixer
     cfg = {"circuit": name, "n_qubits": 4, "n_layers": 2}
     _, shapes = get_circuit(cfg)
     torch.manual_seed(0)
@@ -457,7 +457,7 @@ def test_tuned_sweep_selects_on_val(tmp_path):
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize("mode", ["tensor", "separable", "lowrank", "cp"])
 def test_fourier_modes_forward(mode):
-    from models.quantum_layers import FourierMixer
+    from models.mixers import FourierMixer
     m = FourierMixer({"circuit": "reupload_circuit", "n_qubits": 3, "n_layers": 2, "fourier_mode": mode,
                       "fourier_rank": 2, "fourier_spectral": 0.1})
     out = m((torch.rand(5, 3) * 2 - 1) * torch.pi)
@@ -468,7 +468,7 @@ def test_fourier_modes_forward(mode):
 
 def test_spectral_degree_matches_features():
     """degree[f] must be the total frequency of tensor feature f (checked on single-angle probes)."""
-    from models.quantum_layers import FourierMixer
+    from models.mixers import FourierMixer
     m = FourierMixer({"circuit": "reupload_circuit", "n_qubits": 3, "n_layers": 2, "fourier_mode": "tensor"})
     assert m.degree.shape[0] == 5 ** 3 and m.degree[0] == 0 and m.degree.max() == 3 * 2
     # a feature's frequency in qubit q shows up when only angle q varies: compare to its degree
@@ -483,7 +483,7 @@ def test_spectral_degree_matches_features():
 
 
 def test_cp_match_has_circuit_param_count():
-    from models.quantum_layers import FourierMixer, circuit_param_count
+    from models.mixers import FourierMixer, circuit_param_count
     cfg = {"circuit": "qufex_circuit", "n_qubits": 8, "n_layers": 2, "fourier_mode": "cp", "fourier_rank": "match"}
     m = FourierMixer(cfg)
     assert circuit_param_count(cfg, effective=False) == 32 and circuit_param_count(cfg) == 28
@@ -1159,7 +1159,7 @@ def test_angle_norm_none_keeps_every_angle_informative():
     """A LayerNorm over the n pre-angles fixes their mean and variance: at 1 qubit the angle is
     constant, at 2 only signs are left. angle_norm=none passes them on unconstrained."""
     import warnings
-    from models.quantum_layers import Compressor
+    from models.mixers import Compressor
     torch.manual_seed(0)
     x = torch.randn(64, 32)
     with pytest.warns(UserWarning, match="angle_norm=layer with n_qubits=1"):

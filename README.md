@@ -343,9 +343,8 @@ How to interpret the combinations:
 | `reupload_circuit` | RY(x) before every layer | Rot | CNOT ring + long-range CNOTs |
 
 `entangle: false` removes every two-qubit gate. QuFeX and QB-Net are re-implemented
-from short descriptions (the docstrings of an earlier segmentation project), not from
-reference code; if you have the reference implementations, replace them in
-`circuits/library.py` (same interface).
+from short descriptions of the circuits, not from the authors' code; if you have the
+reference implementations, replace them in `circuits/library.py` (same interface).
 
 **Simulators** (`device`):
 
@@ -425,7 +424,7 @@ circuits/
   torch_sim.py       built-in batched statevector simulator (device: torch)
 models/
   backbone.py        load/freeze HF models, find transformer blocks, pooling
-  quantum_layers.py  compressor, all mixers (quantum, Fourier, MLP, …), penalties, adapter blocks
+  mixers.py          every mixer (quantum, Fourier, MLP, …), penalties, the compressor, adapter blocks
   classifiers.py     frozen encoder + head (encode() is cached, head() is trained)
   adapters.py        frozen causal LM + adapters attached with forward hooks
   __init__.py        model registry, parameter counting, warnings for configs that redefine a model

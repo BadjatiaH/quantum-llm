@@ -1,18 +1,26 @@
-"""Quantum building blocks for transformer hidden states.
+"""The mixer, the one part that differs between compared models, and the layers around it.
 
-Token-level analogue of ``QuFeXBottleneck`` / ``QBNetBottleneck`` from the
-segmentation repo: there the circuit ran once per spatial location (B*H*W);
-here it runs once per token (B*T) or once per sequence (B).
+Every compressed model, classification head or LM adapter, is
 
-    [N, D]  ->  staged compression  D -> D//4 -> n_qubits
-            ->  tanh(.) * pi        (rotation angles)
-            ->  mixer               (quantum circuit, or a classical stand-in)
-            ->  expansion           n_qubits -> D//4 -> D
-            ->  gate * (.) + x      (residual, gate zero-initialised)
+    hidden state [N, D] -> Compressor   D -> D//4 -> n_qubits, then tanh(.) * pi: rotation angles
+                        -> mixer        n_qubits angles -> n_qubits outputs
+                        -> output       head: Linear(n_qubits -> classes)          (models/classifiers.py)
+                                        adapter: n_qubits -> D//4 -> D, then
+                                        x + gate * (.), gate starting at 0     (CompressedAdapter)
 
-Swapping the mixer is how the ablations work: the same compression/expansion
-with a parameter-matched classical layer, or with no mixer at all, shows how
-much of any gain actually comes from the circuit.
+Mixers (the config's ``mixer``):
+
+    quantum   a parameterised circuit; outputs <Z_i> of every qubit          QuantumMixer
+    fourier   a trigonometric polynomial in the angles: the function class
+              of the circuit, with free (or constrained) coefficients        FourierMixer
+    mlp       a small MLP                                                    MLPMixer
+    linear    cos(Linear(angles))                                            LinearMixer
+    identity  cos(angles), no weights: is it the circuit or the compression? IdentityMixer
+
+A head runs its mixer once per sentence, an LM adapter once per token (B*T per
+forward pass). Since the compressor and output layer are shared, and start from the
+same weights at a seed (``build_mixer(..., isolated=True)``), a comparison between
+two such models measures the mixer alone.
 """
 import warnings
 
@@ -300,8 +308,8 @@ class BottleneckAdapter(nn.Module):
     """Standard (Houlsby-style) residual adapter D -> D//4 -> D, zero-gated.
 
     The usual classical choice for parameter-efficient LM adaptation, with about
-    the same parameter count as the compress/expand path of QuantumBottleneck
-    but no squeeze to n_qubits. It plays the role logistic regression plays for
+    the same parameter count as the compress/expand path of CompressedAdapter
+    but no squeeze to n_qubits numbers. It plays the role logistic regression plays for
     the classification heads: the baseline a practitioner would actually use.
     """
 
@@ -317,11 +325,11 @@ class BottleneckAdapter(nn.Module):
         return x + (self.gate * out).to(x.dtype)
 
 
-class QuantumBottleneck(nn.Module):
-    """Residual quantum block for hidden states of shape [..., D].
+class CompressedAdapter(nn.Module):
+    """Residual adapter for hidden states [..., D]: compress -> mixer -> expand, gated.
 
-    The output gate starts at zero, so inserting this into a pretrained LLM
-    leaves its behaviour unchanged at step 0 (important for generation).
+    The gate starts at zero (``gate_init``), so inserting this into a pretrained LLM
+    leaves its behaviour unchanged at step 0 (generation included).
     """
 
     def __init__(self, d_model, config):
@@ -340,11 +348,11 @@ class QuantumBottleneck(nn.Module):
         flat = x.reshape(-1, shape[-1]).to(self.gate.dtype)  # [N, D], N = B*T; fp32 under fp16 backbones
         try:
             q = self.mixer(self.compress(flat))
-        except Exception as e:  # opt-in, like the U-Net bottleneck's fallback
+        except Exception as e:  # opt-in, for flaky remote backends (IonQ): skip this adapter
             if not self.fallback_on_error:
                 raise
             self.fallback_count += 1
-            warnings.warn(f"[QuantumBottleneck] mixer failed (#{self.fallback_count}): {e!r}")
+            warnings.warn(f"adapter mixer failed (#{self.fallback_count}), its input is passed through: {e!r}")
             return x
         out = self.expand(q).reshape(shape)
         return x + (self.gate * out).to(x.dtype)

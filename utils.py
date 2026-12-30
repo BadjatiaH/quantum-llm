@@ -112,6 +112,26 @@ def save_json(obj, path):
         json.dump(obj, f, indent=2)
 
 
+def run_stem(config):
+    """File name, without extension, of a run's saved result and weights:
+    ``<run_name>_n<n_train>_s<seed>`` (run_name defaults to the model name)."""
+    return f"{config.get('run_name') or config['model']}_n{config.get('n_train')}_s{config.get('seed', 0)}"
+
+
+def save_run(result, config, weights=None):
+    """Save a run to ``output_dir`` (nothing without one): the result as ``<stem>.json`` and,
+    if given, the trained weights as ``<stem>.pt`` (recorded in ``result["weights_path"]``,
+    not in the JSON)."""
+    out_dir = config.get("output_dir")
+    if not out_dir:
+        return
+    path = os.path.join(out_dir, run_stem(config))
+    save_json(result, path + ".json")
+    if weights is not None:
+        torch.save(weights, path + ".pt")
+        result["weights_path"] = path + ".pt"
+
+
 def console_safe():
     """Print what the console can encode instead of crashing: on Windows, Python
     writes to Git Bash or a redirected stdout in cp1252, which has no Δ, −, ρ."""

@@ -29,7 +29,8 @@ from torch.utils.data import DataLoader, TensorDataset
 
 from data import load_classification
 from models import SKLEARN_MODELS, count_parameters, get_model, model_name
-from utils import cli, mixer_lr, param_groups, pick_device, save_json, set_seed
+from models.backbone import tokenizer_for
+from utils import cli, mixer_lr, param_groups, pick_device, save_run, set_seed
 
 
 @torch.no_grad()
@@ -90,11 +91,7 @@ def run_sklearn(config):
 
     set_seed(config.get("seed", 0))
     device = pick_device(config)
-    tokenizer = None
-    if not config.get("synthetic"):
-        from models.backbone import load_tokenizer
-        tokenizer = load_tokenizer(config)
-    data = load_classification(config, tokenizer)
+    data = load_classification(config, tokenizer_for(config))
     encoder = get_model({**config, "model": "linear_head", "n_classes": data["n_classes"]}).to(device)
     feats = get_features(encoder, data, config, device)
     splits = [k for k in ("train", "eval", "val") if k in data]
@@ -119,16 +116,15 @@ def run_sklearn(config):
             chosen = (m, clf)
     m, clf = chosen
     n_params = clf.coef_.size + clf.intercept_.size if hasattr(clf, "coef_") else int(clf.dual_coef_.size) + 1
+    # no loss: these models report predictions, not probabilities (the SVC has none)
     sel = {"step": 0, "C": m["C"], "eval_acc": m["eval_acc"], "train_acc": m["train_acc"],
-           "val_acc": m.get("val_acc"), "val_loss": 0.0} if "val" in splits else None
+           "val_acc": m.get("val_acc"), "val_loss": None} if "val" in splits else None
     result = {"config": config, "params": {"trainable": int(n_params), "quantum": 0, "classical": int(n_params),
-                                           "mixer": 0},
+                                           "mixer": 0, "quantum_effective": 0},
               "best": {"acc": max(h["eval_acc"] for h in history), "step": 0},
               "final": {**m, "eval_loss": float("nan")}, "selected": sel, "history": history,
               "train_seconds": round(time.time() - t0, 2)}
-    if config.get("output_dir"):
-        stem = f"{config.get('run_name', config['model'])}_n{config.get('n_train')}_s{config.get('seed', 0)}"
-        save_json(result, os.path.join(config["output_dir"], stem + ".json"))
+    save_run(result, config)
     if config.get("verbose", True):
         print(f"[{config['model']}] C={m['C']}  train_acc {m['train_acc']:.3f}  eval_acc {m['eval_acc']:.3f}")
     return result
@@ -140,12 +136,7 @@ def run(config):
         return run_sklearn(config)
     set_seed(config.get("seed", 0))
     device = pick_device(config)
-
-    tokenizer = None
-    if not config.get("synthetic"):
-        from models.backbone import load_tokenizer
-        tokenizer = load_tokenizer(config)
-    data = load_classification(config, tokenizer)
+    data = load_classification(config, tokenizer_for(config))
     config.setdefault("n_classes", data["n_classes"])
 
     model = get_model(config).to(device)
@@ -215,14 +206,9 @@ def run(config):
 
     result = {"config": config, "params": params, "best": best, "final": history[-1], "selected": selected,
               "history": history, "train_seconds": round(time.time() - t0, 2)}
-    out_dir = config.get("output_dir")
-    if out_dir:
-        stem = f"{config.get('run_name', config['model'])}_n{config.get('n_train')}_s{config.get('seed', 0)}"
-        save_json(result, os.path.join(out_dir, stem + ".json"))
-        # Save only the trained weights (head, plus unfrozen backbone blocks); diagnose.py
-        # reloads them. With a validation set these are the selected (best-val) checkpoint.
-        torch.save(selected_state or model.trained_state(), os.path.join(out_dir, stem + ".pt"))
-        result["weights_path"] = os.path.join(out_dir, stem + ".pt")
+    # only the trained weights (head, plus unfrozen backbone blocks), which diagnose.py reloads;
+    # with a validation set, those of the selected (best-validation) checkpoint
+    save_run(result, config, selected_state or model.trained_state())
     return result
 
 

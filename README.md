@@ -451,5 +451,10 @@ weights are deleted once the chosen trial is copied to the run's own name, unles
   trainable gates; it is not shown for the LM, where tokens are not independent samples.
 - **Multiple comparisons.** Holm correction covers each headline table, not the whole
   report; treat the pairwise tables as exploratory.
+- **Choosing the opponent on validation.** A model's validation score is the best of its
+  tuning trials, so models with more trials (larger RQ2 grids, restarts) look slightly
+  better on validation than they will on test, which can steer the "best classical" choice
+  toward a model that is weaker on test. The pairwise tables compare against every
+  classical model, so a headline win can be checked against each of them.
 - **Simulability.** Up to ~30 qubits these circuits are exactly simulable, so any
   advantage here is about inductive bias and parameter efficiency, not speed.

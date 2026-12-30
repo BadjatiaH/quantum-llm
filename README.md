@@ -274,7 +274,7 @@ model's defining keys (`mixer`, `fourier_mode`, `adapter_type`, and `entangle` f
 | name | tests |
 |---|---|
 | `compress_only_head` | cos(angles), no mixer: is it the circuit or just the compression? |
-| `mlp_head`, `mlp_matched_head` | small MLP; parameter-matched to the circuit |
+| `mlp_head`, `mlp_matched_head` | small MLP (2n hidden units); hidden size matched to the circuit's effective parameters (1 unit for the default circuit, so the study gives it [three initialisations](#how-the-comparison-is-kept-fair)) |
 | `linear_mixer_head` | cos(Linear(angles)) |
 
 ## Reading the results

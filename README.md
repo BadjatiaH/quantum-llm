@@ -114,7 +114,7 @@ everything then runs on the CPU. Each run and sweep prints the device it uses
 
 ```bash
 pip install -r requirements.txt
-pytest -q                                                    # offline, ~1 min, no downloads
+pytest -q                                                    # offline, ~2 min, no downloads
 python train_classifier.py --config configs/smoke_test.yaml  # offline: tiny random backbone
 python train_lm.py --config configs/smoke_lm.yaml            # offline: tiny random GPT-2
 ```
@@ -164,9 +164,10 @@ LM_SEEDS="0 1" LM_NS="8 128" bash scripts/run_poc.sh 6
 
 An LM run costs roughly 100× a head run, which is why the LM stages use fewer seeds
 and a smaller tuning grid. Check stage 0 before committing to a full sweep: it multiplies
-each model's timed run by its number of runs and tuning trials (training time only; models
-it did not time, such as `quantum_head@n_layers=4`, are given their base model's time and
-marked). Stage 0 uses the same `NS`/`SEEDS`/`LM_*` variables, so run it with the values you
+each model's timed run by its number of runs and tuning trials, adding the time each run
+spends loading the tokenizer, data and backbone (models it did not time, such as
+`quantum_head@n_layers=4`, are given their base model's time and marked). Run nothing else
+on the machine while stage 0 times the models. Stage 0 uses the same `NS`/`SEEDS`/`LM_*` variables, so run it with the values you
 plan to use. The same estimate for any sweep, without running it:
 
 ```bash
@@ -393,16 +394,17 @@ protocol; `smoke_*.yaml` run offline.
 ```
 circuits/
   library.py         circuit definitions (gates only; entangle=False drops two-qubit gates)
-  __init__.py        registry, get_circuit(), PennyLane devices, max Fourier frequency
+  __init__.py        registry, get_circuit(), PennyLane devices, max Fourier frequency,
+                     effective parameter counts
   torch_sim.py       built-in batched statevector simulator (device: torch)
 models/
   backbone.py        load/freeze HF models, find transformer blocks, pooling
   quantum_layers.py  compressor, all mixers (quantum, Fourier, MLP, …), penalties, adapter blocks
   classifiers.py     frozen encoder + head (encode() is cached, head() is trained)
   adapters.py        frozen causal LM + adapters attached with forward hooks
-  __init__.py        model registry, parameter counting
+  __init__.py        model registry, parameter counting, warnings for configs that redefine a model
 data.py              SST-2 / WikiText loading, balanced low-data subsets, validation splits
-utils.py             config loading and --set overrides, seeding, learning-rate groups
+utils.py             config loading (YAML, --set overrides), seeding, device, learning-rate groups
 train_classifier.py  one classification run (also the scikit-learn baselines)
 train_lm.py          one LM-adapter run
 scripts/             low_data_sweep.py, summarize.py, diagnose.py, run_poc.sh

@@ -28,6 +28,7 @@ import math
 import os
 import re
 import shutil
+import time
 import sys
 
 
@@ -160,7 +161,8 @@ def make_row(spec, name, n, seed, res):
            "trainable": res["params"]["trainable"], "quantum": res["params"]["quantum"],
            "quantum_effective": res["params"].get("quantum_effective", ""),
            "mixer": res["params"]["mixer"], "hp": res["hp"], "sel_step": sel.get("step", ""),
-           "train_seconds": res["train_seconds"], "tune_seconds": res.get("tune_seconds", res["train_seconds"])}
+           "train_seconds": res["train_seconds"], "tune_seconds": res.get("tune_seconds", res["train_seconds"]),
+           "wall_seconds": res.get("wall_seconds", "")}
     if res.get("task") == "lm":
         row.update({"sel_loss": sel.get("eval_loss", res["final"]["eval_loss"]),
                     "val_loss": sel.get("val_loss", ""),
@@ -178,7 +180,7 @@ def make_row(spec, name, n, seed, res):
 
 FIELDS = ["label", "model", "circuit", "n_qubits", "n_layers", "degree", "angle_norm", "entangle", "n_train", "seed",
           "trainable", "quantum", "quantum_effective", "mixer", "hp", "sel_acc", "val_acc", "sel_step", "final_acc",
-          "best_acc", "sel_train_acc", "final_train_acc", "train_seconds", "tune_seconds",
+          "best_acc", "sel_train_acc", "final_train_acc", "train_seconds", "tune_seconds", "wall_seconds",
           # LM adapters (mean token cross-entropy, nats; perplexity = exp)
           "sel_loss", "val_loss", "sel_train_loss", "final_loss", "base_loss", "train_tokens"]
 TRIAL_FIELDS = ["label", "n_train", "seed", "hp", "val_acc", "sel_acc", "final_acc", "val_loss", "sel_loss",
@@ -213,13 +215,18 @@ def has_mixer(name):
 def estimate(todo, grid, model_grid, timing_paths, out):
     """Print how long the runs in ``todo`` [(n, seed, spec)] would take, from the per-run
     times of a stage-0 timing sweep (one untuned run per model at the largest size)."""
-    seconds = {}
+    seconds, overheads = {}, []
     for path in timing_paths:
         with open(path, newline="", encoding="utf-8") as f:
             for r in csv.DictReader(f):
                 seconds[r["label"]] = float(r["train_seconds"])
+                if r.get("wall_seconds"):  # loading tokenizer, data, backbone, cached features
+                    overheads.append(max(0.0, float(r["wall_seconds"]) - float(r["train_seconds"])))
     if not seconds:
         raise SystemExit(f"--estimate: no timings in {timing_paths}")
+    # the median, not the mean: the first run of a process also pays one-off imports and caching
+    overhead = sorted(overheads)[len(overheads) // 2] if overheads else 0.0
+    seconds = {k: v + overhead for k, v in seconds.items()}
     by_family = {}
     for lab, t in seconds.items():
         fam = "quantum" if "quantum" in lab else "fourier" if "fourier" in lab else "other"
@@ -244,7 +251,8 @@ def estimate(todo, grid, model_grid, timing_paths, out):
         rows[spec] = (runs + 1, trials + k, total + k * t)
     total = sum(v[2] for v in rows.values())
     print(f"{out}: {sum(v[0] for v in rows.values())} runs to do, {sum(v[1] for v in rows.values())} "
-          f"trainings with tuning, about {_duration(total)}")
+          f"trainings with tuning, about {_duration(total)}"
+          + (f" (each training {overhead:.1f} s of loading plus its own time)" if overhead else ""))
     width = max(map(len, rows), default=0)
     for spec, (runs, trials, t) in sorted(rows.items(), key=lambda kv: -kv[1][2]):
         print(f"  {spec:{width}s}  {runs:4d} runs x {trials / runs:3.0f} trials  {_duration(t):>7s}{how[spec]}")
@@ -307,6 +315,11 @@ def main():
                         "timing sweep's CSV (run_poc.sh stage 0); with --resume, finished rows are left out")
     args = p.parse_args()
     console_safe()
+    try:  # one "Loading weights" bar per run (thousands in a sweep) only buries the results
+        from transformers.utils import logging as hf_logging
+        hf_logging.disable_progress_bar()
+    except ImportError:
+        pass
 
     base = load_config(args.config, args.set)
     base["verbose"] = False
@@ -354,12 +367,14 @@ def main():
                     cfg = copy.deepcopy(base) | overrides | {"model": name, "n_train": n, "seed": seed,
                                                              "run_name": safe_label(spec)}
                     g = grid_for(spec, grid, model_grid)
+                    t_run = time.time()
                     if g and name not in SKLEARN_MODELS:  # sklearn models tune C on val themselves
                         res = run_tuned(cfg, g, trials, spec, args.keep_trial_weights)
                         trials_f.flush()
                     else:
                         res = run(cfg)
                         res["hp"] = f"C={res['selected']['C']}" if name in SKLEARN_MODELS and res["selected"] else ""
+                    res["wall_seconds"] = round(time.time() - t_run, 2)
                     row = make_row(spec, name, n, seed, res)
                     writer.writerow(row)
                     f.flush()

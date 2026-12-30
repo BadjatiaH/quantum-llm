@@ -828,6 +828,10 @@ def test_sweep_estimate_counts_trials_and_skips_finished_rows(tmp_path):
     assert "5 runs to do, 16 trainings with tuning, about 2 min" in text
     assert "time of quantum_head" in text
     assert out.read_text() == "label,n_train,seed\nquantum_head,16,0\n"  # nothing was written
+    # with wall times, each training also pays the (median) loading overhead: 2 s here
+    timing.write_text("label,train_seconds,wall_seconds\nquantum_head,10,12\nlinear_head,2,4\nmlp_head,1,30\n")
+    text = subprocess.run(cmd, cwd=root, check=True, capture_output=True, text=True).stdout
+    assert "about 3 min (each training 2.0 s of loading" in text   # 4x12 + 4x4 + 8x12 = 160 s
 
 
 def test_config_overriding_what_defines_a_model_is_warned_about():

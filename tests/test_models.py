@@ -1042,6 +1042,15 @@ def test_summarize_opponent_missing_at_some_n(tmp_path):
     assert "[`fourier_adapter_lm`]" in row.split("|")[2] and "[`bottleneck_adapter_lm`]" in row.split("|")[3]
 
 
+def test_summarize_tells_quantum_models_by_their_circuit_weights(tmp_path):
+    rows = [{"label": lab, "n_train": 16, "seed": s, "trainable": 10, "quantum": q, "mixer": 32,
+             "sel_acc": 0.6 + 0.01 * s, "val_acc": 0.6}
+            for lab, q in (("quantum_head", 32), ("fourier_head@quantum_init_scale=1.0", 0), ("linear_head", 0))
+            for s in range(3)]
+    (row,) = _table(_summarize(tmp_path, rows), "Headline")
+    assert row.startswith("| `quantum_head` |")
+
+
 def test_summarize_warns_when_pooled_rows_were_run_with_different_configs(tmp_path):
     import csv
     import subprocess

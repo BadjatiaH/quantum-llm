@@ -262,7 +262,8 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("csv", nargs="+", help="one or more sweep CSVs (same seeds / n_train; rows are pooled)")
     p.add_argument("--quantum", nargs="+", default=None,
-                   help="labels to treat as quantum (default: every label containing 'quantum')")
+                   help="labels to treat as quantum (default: every model with circuit weights, "
+                        "the CSV's `quantum` column)")
     p.add_argument("--out", default="results/summary")
     p.add_argument("--metric", default=None, help="CSV column to compare (default: sel_acc if present)")
     args = p.parse_args()
@@ -270,7 +271,8 @@ def main():
 
     acc, train, val, params, labels, ns, info = load(args.csv, args.metric)
     metric, sign, lm = info["metric"], info["sign"], info["lm"]
-    quantum = args.quantum or [l for l in labels if "quantum" in l]
+    # by its circuit weights, not its name: `fourier_head@quantum_init_scale=1` is classical
+    quantum = args.quantum or [l for l in labels if params[l][1] > 0]
     classical = [l for l in labels if l not in quantum]
     unit = "accuracy" if sign > 0 else "−loss (nats/token)"
     size = "training blocks" if lm else "training examples"

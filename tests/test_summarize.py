@@ -37,13 +37,13 @@ def _summarize(tmp_path, rows):
     import subprocess
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     path = tmp_path / "rows.csv"
-    with open(path, "w", newline="") as f:
+    with open(path, "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=sorted({k for r in rows for k in r}))
         w.writeheader()
         w.writerows(rows)
     subprocess.run([sys.executable, "scripts/summarize.py", str(path), "--out", str(tmp_path / "sum")],
                    cwd=root, check=True, capture_output=True)
-    return open(tmp_path / "sum.md").read()
+    return open(tmp_path / "sum.md", encoding="utf-8").read()
 
 
 def _table(md, title):
@@ -86,7 +86,7 @@ def test_summarize_warns_when_pooled_rows_were_run_with_different_configs(tmp_pa
                  "mixer": 32, "sel_acc": 0.6 + 0.01 * s, "val_acc": 0.6, "config": fp}
                 for lab in (f"quantum_head@n_layers={len(paths) + 1}", "linear_head") for s in range(3)]
         paths.append(tmp_path / name)
-        with open(paths[-1], "w", newline="") as f:
+        with open(paths[-1], "w", newline="", encoding="utf-8") as f:
             w = csv.DictWriter(f, fieldnames=list(rows[0]))
             w.writeheader()
             w.writerows(rows)

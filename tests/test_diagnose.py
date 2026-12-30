@@ -31,7 +31,7 @@ def test_fourier_surrogate_reproduces_trained_circuit(tmp_path):
                    cwd=root, env=env, check=True, capture_output=True)
     subprocess.run([sys.executable, "scripts/diagnose.py", "run", str(runs / "quantum_head_n32_s0.json"),
                     "--out", str(tmp_path / "d.json")], cwd=root, env=env, check=True, capture_output=True)
-    sur = json.load(open(tmp_path / "d.json"))[0]["fourier_surrogate"]
+    sur = json.load(open(tmp_path / "d.json", encoding="utf-8"))[0]["fourier_surrogate"]
     assert sur["oracle"]["r2_mean"] > 0.999 and sur["oracle"]["agreement_with_quantum"] > 0.99
 
 

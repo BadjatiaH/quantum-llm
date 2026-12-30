@@ -161,10 +161,11 @@ pytest -q
 ```
 
 Two offline smoke runs with tiny random models and synthetic data. In the first, accuracy
-should rise from chance (0.5) to about 0.85 within seconds (with the default seed):
+should rise from chance (0.5) to roughly 0.7–0.85 within a minute (the exact number depends
+on the seed and the device):
 
 ```bash
-python train_classifier.py --config configs/smoke_test.yaml --set epochs=20
+python train_classifier.py --config configs/smoke_test.yaml --set epochs=40
 ```
 
 ```bash
@@ -262,7 +263,7 @@ The scripts behind the stages can be used on their own:
 
 | script | does |
 |---|---|
-| `scripts/low_data_sweep.py` | every model × `--n-train` × `--seeds` → one CSV row each. `--tune key=a,b` tries a grid and keeps, per run, the setting with the best validation score; `--tune-model name:key=a,b` adds axes for one model. A model can be a variant, `name@key=value,…`. `--estimate timing.csv` prints the time without running anything |
+| `scripts/low_data_sweep.py` | every model × `--n-train` × `--seeds` → one CSV row each. `--tune key=a,b` tries a grid and keeps, per run, the setting with the best validation score; `--tune-model name:key=a,b` adds axes for one model (a bare name covers its variants too). A model can be a variant, `name@key=value,…`, whose own keys are never tuned over. `--estimate timing.csv` prints the time without running anything |
 | `scripts/summarize.py` | sweep CSV(s) → markdown report and figures (several CSVs are combined) |
 | `scripts/diagnose.py run` | analyses saved quantum runs (classification or generative, detected automatically) |
 | `scripts/diagnose.py scan` | gradient variance against qubits and layers (barren plateaus), no training |
@@ -534,6 +535,7 @@ rather than run the default under a misleading label.
 | `dataset.*`, `text_file`, `synthetic` | data source: a Hugging Face dataset (`dataset.name`, `subset`, `text_field`, `label_field`, `train_split`, `eval_split`, and for the generative arm `val_split`; e.g. another classification dataset), a local text file for the generative arm (cut 90/5/5), or offline synthetic data |
 | `n_train` | training examples (classification) or 128-token blocks (generative; alias `max_train_blocks`), class-balanced / random per `seed`; `null` = all (minus the validation set) |
 | `n_val`, `n_eval`, `max_eval_blocks` | validation size (selection) and test size (`null` = the full split) |
+| `n_classes` | classification: number of labels, read from the training data (no need to set it) |
 | `pooling`, `max_length`, `dropout` | classification: sentence embedding (`mean`, `cls` or `last` token), tokenizer truncation length (64), dropout on the embedding before the head (0.1) |
 | `block_size`, `max_train_eval_blocks`, `grad_clip` | generative: tokens per block (128), training blocks the train loss is measured on (64), gradient-norm clip (1.0) |
 | `prompt`, `max_new_tokens` | generative: a greedy sample printed and saved after training (no effect on scores) |

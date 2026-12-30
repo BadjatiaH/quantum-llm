@@ -18,8 +18,8 @@ def test_tuned_sweep_selects_on_val(tmp_path):
                     "--models", "linear_head", "quantum_head", "--n-train", "32", "--seeds", "0",
                     "--tune", "lr=0.001,0.01", "mixer_lr=0.01,0.1", "--out", str(out)],
                    cwd=root, env=env, check=True, capture_output=True)
-    rows = list(csv.DictReader(open(out)))
-    trials = list(csv.DictReader(open(tmp_path / "t.trials.csv")))
+    rows = list(csv.DictReader(open(out, encoding="utf-8")))
+    trials = list(csv.DictReader(open(tmp_path / "t.trials.csv", encoding="utf-8")))
     assert len(rows) == 2
     assert sum(t["label"] == "linear_head" for t in trials) == 2   # no mixer: mixer_lr axis skipped
     assert sum(t["label"] == "quantum_head" for t in trials) == 4
@@ -31,7 +31,7 @@ def test_tuned_sweep_selects_on_val(tmp_path):
     assert not list((runs / "trials").glob("*.pt"))               # only the chosen weights do
     subprocess.run([sys.executable, "scripts/summarize.py", str(out), "--out", str(tmp_path / "s")],
                    cwd=root, env=env, check=True, capture_output=True)
-    assert "best classical" in (tmp_path / "s.md").read_text()
+    assert "best classical" in (tmp_path / "s.md").read_text(encoding="utf-8")
 
 
 def test_a_value_the_spec_sets_is_not_tuned_over():
@@ -54,7 +54,7 @@ def test_sweep_refuses_unknown_config_keys(tmp_path):
     import subprocess
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     timing = tmp_path / "timing.csv"
-    timing.write_text("label,train_seconds\nquantum_head,1\n")
+    timing.write_text("label,train_seconds\nquantum_head,1\n", encoding="utf-8")
     cmd = [sys.executable, "scripts/low_data_sweep.py", "--config", "configs/smoke_test.yaml", "--set", "n_val=8",
            "--n-train", "16", "--seeds", "0", "--out", str(tmp_path / "s.csv"), "--estimate", str(timing)]
     for extra, message in (
@@ -74,7 +74,7 @@ def test_tune_model_refuses_an_unknown_model(tmp_path):
     import subprocess
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     timing = tmp_path / "timing.csv"
-    timing.write_text("label,train_seconds\nquantum_head,1\n")
+    timing.write_text("label,train_seconds\nquantum_head,1\n", encoding="utf-8")
     r = subprocess.run([sys.executable, "scripts/low_data_sweep.py", "--config", "configs/smoke_test.yaml",
                         "--set", "n_val=8", "--tune", "lr=0.001", "--tune-model", "fourier_cpp_head:restart=0,1",
                         "--models", "quantum_head", "--out", str(tmp_path / "s.csv"), "--estimate", str(timing)],
@@ -90,9 +90,9 @@ def test_sweep_estimate_counts_trials_and_skips_finished_rows(tmp_path):
     import subprocess
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     timing = tmp_path / "timing.csv"
-    timing.write_text("label,train_seconds\nquantum_head,10\nlinear_head,2\n")
+    timing.write_text("label,train_seconds\nquantum_head,10\nlinear_head,2\n", encoding="utf-8")
     out = tmp_path / "main.csv"
-    out.write_text("label,n_train,seed\nquantum_head,16,0\n")  # one finished row
+    out.write_text("label,n_train,seed\nquantum_head,16,0\n", encoding="utf-8")  # one finished row
     cmd = [sys.executable, "scripts/low_data_sweep.py", "--config", "configs/smoke_test.yaml", "--resume",
            "--set", "n_val=8", "--tune", "lr=1e-3,3e-3", "mixer_lr=1e-3,1e-2", "--models", "quantum_head", "linear_head",
            "quantum_head@n_layers=4", "--n-train", "16", "32", "--seeds", "0", "--out", str(out),
@@ -102,9 +102,9 @@ def test_sweep_estimate_counts_trials_and_skips_finished_rows(tmp_path):
     # n_layers=4 is not timed, so it gets quantum_head's time: 2 x 4 x 10 s
     assert "5 runs to do, 16 trainings with tuning, about 2 min" in text
     assert "time of quantum_head" in text
-    assert out.read_text() == "label,n_train,seed\nquantum_head,16,0\n"  # nothing was written
+    assert out.read_text(encoding="utf-8") == "label,n_train,seed\nquantum_head,16,0\n"  # nothing was written
     # with wall times, each training also pays the (median) loading overhead: 2 s here
-    timing.write_text("label,train_seconds,wall_seconds\nquantum_head,10,12\nlinear_head,2,4\nmlp_head,1,30\n")
+    timing.write_text("label,train_seconds,wall_seconds\nquantum_head,10,12\nlinear_head,2,4\nmlp_head,1,30\n", encoding="utf-8")
     text = subprocess.run(cmd, cwd=root, check=True, capture_output=True, text=True).stdout
     assert "about 3 min (each training 2.0 s of loading" in text   # 4x12 + 4x4 + 8x12 = 160 s
 
@@ -120,16 +120,16 @@ def test_resume_drops_trials_of_an_interrupted_run(tmp_path):
            "--set", "n_val=8", "steps=4", "output_dir=null", "--tune", "lr=1e-3,3e-3",
            "--models", "linear_head", "--n-train", "16", "--seeds", "0", "1", "--out", str(out)]
     subprocess.run(cmd, cwd=root, check=True, capture_output=True)
-    rows = list(csv.DictReader(open(out)))
-    trials = list(csv.DictReader(open(tmp_path / "main.trials.csv")))
+    rows = list(csv.DictReader(open(out, encoding="utf-8")))
+    trials = list(csv.DictReader(open(tmp_path / "main.trials.csv", encoding="utf-8")))
     assert len(rows) == 2 and len(trials) == 4
-    with open(out, "w", newline="") as f:  # as if seed 1 had been killed after its trials
+    with open(out, "w", newline="", encoding="utf-8") as f:  # as if seed 1 had been killed after its trials
         w = csv.DictWriter(f, fieldnames=list(rows[0]))
         w.writeheader()
         w.writerow(rows[0])
     text = subprocess.run(cmd, cwd=root, check=True, capture_output=True, text=True).stdout
     assert "dropped 2 trials of runs that are run again" in text
-    trials = list(csv.DictReader(open(tmp_path / "main.trials.csv")))
+    trials = list(csv.DictReader(open(tmp_path / "main.trials.csv", encoding="utf-8")))
     assert sorted((t["seed"], t["hp"]) for t in trials) == sorted(
         (s, f"lr={lr}") for s in ("0", "1") for lr in ("0.001", "0.003"))
 
@@ -145,28 +145,28 @@ def test_resume_reruns_a_run_tuned_on_another_grid(tmp_path):
            "--models", "mlp_matched_head", "linear_head", "--n-train", "16", "--seeds", "0", "--out", str(out)]
     run = lambda c: subprocess.run(c, cwd=root, check=True, capture_output=True, text=True).stdout  # noqa: E731
     run(cmd)
-    first = {r["label"]: r for r in csv.DictReader(open(out))}
+    first = {r["label"]: r for r in csv.DictReader(open(out, encoding="utf-8"))}
     cmd += ["--tune-model", "mlp_matched_head:restart=0,1"]
     timing = tmp_path / "timing.csv"
-    timing.write_text("label,train_seconds\nmlp_matched_head,1\nlinear_head,1\n")
+    timing.write_text("label,train_seconds\nmlp_matched_head,1\nlinear_head,1\n", encoding="utf-8")
     text = run(cmd + ["--estimate", str(timing)])
     assert "1 finished runs were tuned on another grid or run with another config" in text
     assert "1 runs to do, 2 trainings" in text
     assert "kept (--keep-stale)" in run(cmd + ["--keep-stale"])
-    assert len(list(csv.DictReader(open(out)))) == 2
+    assert len(list(csv.DictReader(open(out, encoding="utf-8")))) == 2
     assert "1 finished runs were tuned on another grid or run with another config" in run(cmd)
-    rows = {r["label"]: r for r in csv.DictReader(open(out))}
+    rows = {r["label"]: r for r in csv.DictReader(open(out, encoding="utf-8"))}
     assert len(rows) == 2 and rows["linear_head"] == first["linear_head"]  # its grid did not change
     assert "restart=" in rows["mlp_matched_head"]["hp"]
-    trials = [t["hp"] for t in csv.DictReader(open(tmp_path / "main.trials.csv")) if t["label"] == "mlp_matched_head"]
+    trials = [t["hp"] for t in csv.DictReader(open(tmp_path / "main.trials.csv", encoding="utf-8")) if t["label"] == "mlp_matched_head"]
     assert sorted(trials) == ["lr=0.001;restart=0", "lr=0.001;restart=1"]
-    assert "another grid" not in run(cmd) and len(list(csv.DictReader(open(out)))) == 2  # nothing left to do
+    assert "another grid" not in run(cmd) and len(list(csv.DictReader(open(out, encoding="utf-8")))) == 2  # nothing left to do
     # a changed protocol key (steps) makes both runs stale; a changed output_dir does not
     assert "another grid" not in run([a if a != "output_dir=null" else "output_dir=" + str(tmp_path / "r")
                                       for a in cmd])
     assert "2 finished runs were tuned on another grid or run with another config" in run(
         [a if a != "steps=4" else "steps=3" for a in cmd])
-    assert len(list(csv.DictReader(open(out)))) == 2
+    assert len(list(csv.DictReader(open(out, encoding="utf-8")))) == 2
 
 
 def test_resume_migrates_an_older_csv_header(tmp_path):
@@ -176,7 +176,7 @@ def test_resume_migrates_an_older_csv_header(tmp_path):
     out = tmp_path / "r.csv"
     old_fields = ["label", "model", "n_train", "seed", "trainable", "quantum", "mixer", "hp", "sel_acc",
                   "train_seconds", "retired_column"]  # an older version wrote other columns
-    with open(out, "w", newline="") as f:
+    with open(out, "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=old_fields)
         w.writeheader()
         w.writerow({"label": "linear_head", "model": "linear_head", "n_train": 16, "seed": 0, "trainable": 66,
@@ -185,7 +185,7 @@ def test_resume_migrates_an_older_csv_header(tmp_path):
                     "--set", "epochs=1", "output_dir=null", "--resume", "--models", "linear_head",
                     "compress_only_head", "--n-train", "16", "--seeds", "0", "--out", str(out)],
                    cwd=root, check=True, capture_output=True)
-    rows = list(csv.DictReader(open(out)))
+    rows = list(csv.DictReader(open(out, encoding="utf-8")))
     assert [r["label"] for r in rows] == ["linear_head", "compress_only_head"]  # done row kept, not rerun
     assert all(r["n_train"] == "16" and r["seed"] == "0" for r in rows) and float(rows[1]["sel_acc"]) > 0
     assert "retired_column" not in rows[0] and rows[0]["sel_acc"] == "0.5"
@@ -215,11 +215,11 @@ def test_sweep_knows_which_specs_have_mixer_weights(tmp_path):
            "--models", "compress_only_head@mixer=mlp", "quantum_head@mixer=identity", "--n-train", "16",
            "--seeds", "0", "--out", str(out)]
     subprocess.run(cmd, cwd=root, check=True, capture_output=True)
-    hp = {r["label"]: r["hp"] for r in csv.DictReader(open(out))}
+    hp = {r["label"]: r["hp"] for r in csv.DictReader(open(out, encoding="utf-8"))}
     assert hp["quantum_head@mixer=identity"] == "" and hp["compress_only_head@mixer=mlp"] in (
         "mixer_lr=0.001", "mixer_lr=0.01")
     text = subprocess.run(cmd, cwd=root, check=True, capture_output=True, text=True).stdout
-    assert "another grid" not in text and len(list(csv.DictReader(open(out)))) == 2
+    assert "another grid" not in text and len(list(csv.DictReader(open(out, encoding="utf-8")))) == 2
 
 
 def test_exponent_notation_is_a_number_everywhere(tmp_path):
@@ -228,7 +228,7 @@ def test_exponent_notation_is_a_number_everywhere(tmp_path):
     from utils import load_config
     from low_data_sweep import parse_spec, parse_tune
     cfg = tmp_path / "c.yaml"
-    cfg.write_text("lr: 1e-3\nmixer_l2: 3E-4\nname: e5\n")
+    cfg.write_text("lr: 1e-3\nmixer_l2: 3E-4\nname: e5\n", encoding="utf-8")
     c = load_config(str(cfg), ["weight_decay=1e-2", "dataset.n=2e3"])
     assert (c["lr"], c["mixer_l2"], c["weight_decay"], c["dataset"]["n"], c["name"]) == (0.001, 3e-4, 0.01, 2000.0, "e5")
     assert parse_tune(["lr=1e-3,3e-3"]) == {"lr": [0.001, 0.003]}

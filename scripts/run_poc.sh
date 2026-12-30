@@ -30,7 +30,7 @@ mkdir -p results
 PY="${PYTHON:-$(command -v python || command -v python3 || echo python)}"
 
 output_dir() {  # where a config's sweeps save their runs (diagnose.py reads them from there)
-  "$PY" -c 'import sys, yaml; print(yaml.safe_load(open(sys.argv[1])).get("output_dir") or "")' "$1"
+  "$PY" -c 'import sys, yaml; print(yaml.safe_load(open(sys.argv[1], encoding="utf-8")).get("output_dir") or "")' "$1"
 }
 ends() {  # first, middle and last of a list of sizes
   local a=($1); local k=${#a[@]}

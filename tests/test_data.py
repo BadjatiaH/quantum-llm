@@ -70,7 +70,7 @@ def test_all_training_data_with_a_validation_set(hf_assets):
 def test_lm_blocks_low_data_split(tmp_path):
     from data import load_lm_blocks
     path = tmp_path / "corpus.txt"
-    path.write_text("".join(chr(97 + i % 26) for i in range(20000)))
+    path.write_text("".join(chr(97 + i % 26) for i in range(20000)), encoding="utf-8")
     tok = lambda t, **kw: {"input_ids": torch.tensor([[ord(c) for c in t]])}  # noqa: E731
     cfg = {"text_file": str(path), "block_size": 16, "n_train": 10, "n_val": 4, "max_eval_blocks": 5,
            "use_cache": False}

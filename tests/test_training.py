@@ -29,10 +29,10 @@ def test_config_keys_are_the_ones_the_code_reads(tmp_path, capsys):
         with open(path, encoding="utf-8") as f:
             assert set(yaml.safe_load(f)) <= CONFIG_KEYS, path
     cfg = tmp_path / "c.yaml"
-    cfg.write_text("n_layer: 4\ndataset: null\n")
+    cfg.write_text("n_layer: 4\ndataset: null\n", encoding="utf-8")
     assert load_config(str(cfg), ["dataset.name=imdb"])["dataset"] == {"name": "imdb"}
     assert "unknown config keys ['n_layer']" in capsys.readouterr().err
-    cfg.write_text("dataset: sst2\n")
+    cfg.write_text("dataset: sst2\n", encoding="utf-8")
     with pytest.raises(SystemExit, match="dataset is 'sst2', not a mapping"):
         load_config(str(cfg), ["dataset.name=imdb"])
 

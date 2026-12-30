@@ -2,11 +2,29 @@ import argparse
 import json
 import os
 import random
+import re
 import sys
 
 import numpy as np
 import torch
 import yaml
+
+
+class _Loader(yaml.SafeLoader):
+    """SafeLoader that reads 1e-3 as a float. PyYAML follows YAML 1.1, where a float needs
+    a dot (1.0e-3), so ``lr: 1e-3`` or ``--set lr=1e-3`` would otherwise be the string
+    '1e-3' and crash the optimizer (or, worse, compare as a string)."""
+
+
+_Loader.add_implicit_resolver(
+    "tag:yaml.org,2002:float",
+    re.compile(r"^[-+]?(?:[0-9][0-9_]*)(?:\.[0-9_]*)?[eE][-+]?[0-9]+$"),
+    list("-+0123456789"))
+
+
+def parse_yaml(text):
+    """YAML text (a file's contents or one --set / --tune value) -> Python value."""
+    return yaml.load(text, Loader=_Loader)
 
 
 def load_config(path=None, overrides=()):
@@ -15,7 +33,7 @@ def load_config(path=None, overrides=()):
     config = {}
     if path:
         with open(path, encoding="utf-8") as f:
-            config = yaml.safe_load(f) or {}
+            config = parse_yaml(f) or {}
     for item in overrides:
         if "=" not in item:
             raise SystemExit(f"--set expects KEY=VALUE, got '{item}'")
@@ -24,7 +42,7 @@ def load_config(path=None, overrides=()):
         *parents, leaf = key.split(".")
         for p in parents:
             node = node.setdefault(p, {})
-        node[leaf] = yaml.safe_load(value)
+        node[leaf] = parse_yaml(value)
     return config
 
 

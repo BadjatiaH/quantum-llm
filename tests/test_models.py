@@ -632,6 +632,45 @@ def test_all_training_data_with_a_validation_set(hf_assets):
     assert len(d["val"][0]) == 10 and len(d["train"][0]) == n_all - 10
 
 
+def test_exponent_notation_is_a_number_everywhere(tmp_path):
+    """PyYAML reads 1e-3 as a string (YAML 1.1 wants 1.0e-3); --set, --tune, model specs and
+    config files must all give the float, or the optimizer crashes on lr='1e-3'."""
+    from utils import load_config
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"))
+    from low_data_sweep import parse_spec, parse_tune
+    cfg = tmp_path / "c.yaml"
+    cfg.write_text("lr: 1e-3\nmixer_l2: 3E-4\nname: e5\n")
+    c = load_config(str(cfg), ["weight_decay=1e-2", "dataset.n=2e3"])
+    assert (c["lr"], c["mixer_l2"], c["weight_decay"], c["dataset"]["n"], c["name"]) == (0.001, 3e-4, 0.01, 2000.0, "e5")
+    assert parse_tune(["lr=1e-3,3e-3"]) == {"lr": [0.001, 0.003]}
+    assert parse_spec("fourier_l2_head@mixer_l2=1e-4")[1] == {"mixer_l2": 1e-4}
+
+
+def test_resume_drops_trials_of_an_interrupted_run(tmp_path):
+    """A tuned run killed after some trials leaves them in *.trials.csv; on --resume it is
+    run again from its first trial, so those rows would otherwise appear twice."""
+    import csv
+    import subprocess
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    out = tmp_path / "main.csv"
+    cmd = [sys.executable, "scripts/low_data_sweep.py", "--config", "configs/smoke_test.yaml", "--resume",
+           "--set", "n_val=8", "steps=4", "output_dir=null", "--tune", "lr=1e-3,3e-3",
+           "--models", "linear_head", "--n-train", "16", "--seeds", "0", "1", "--out", str(out)]
+    subprocess.run(cmd, cwd=root, check=True, capture_output=True)
+    rows = list(csv.DictReader(open(out)))
+    trials = list(csv.DictReader(open(tmp_path / "main.trials.csv")))
+    assert len(rows) == 2 and len(trials) == 4
+    with open(out, "w", newline="") as f:  # as if seed 1 had been killed after its trials
+        w = csv.DictWriter(f, fieldnames=list(rows[0]))
+        w.writeheader()
+        w.writerow(rows[0])
+    text = subprocess.run(cmd, cwd=root, check=True, capture_output=True, text=True).stdout
+    assert "dropped 2 trials of interrupted runs" in text
+    trials = list(csv.DictReader(open(tmp_path / "main.trials.csv")))
+    assert sorted((t["seed"], t["hp"]) for t in trials) == sorted(
+        (s, f"lr={lr}") for s in ("0", "1") for lr in ("0.001", "0.003"))
+
+
 def test_sweep_estimate_counts_trials_and_skips_finished_rows(tmp_path):
     """--estimate runs nothing; it multiplies each model's timed run by its number of trials."""
     import subprocess

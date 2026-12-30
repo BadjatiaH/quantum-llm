@@ -30,14 +30,13 @@ import re
 import shutil
 import sys
 
-import yaml
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from circuits import max_frequency  # noqa: E402
 from models import LM_REGISTRY, SKLEARN_MODELS  # noqa: E402
 from train_classifier import run as run_classifier  # noqa: E402
-from utils import console_safe, load_config  # noqa: E402
+from utils import console_safe, load_config, parse_yaml  # noqa: E402
 
 DEFAULT_MODELS = ["linear_head", "mlp_head", "mlp_matched_head", "fourier_head", "fourier_sep_head",
                   "compress_only_head", "quantum_noent_head", "quantum_head"]
@@ -57,7 +56,7 @@ def parse_spec(spec):
     overrides = {}
     for item in filter(None, rest.split(",")):
         k, v = item.split("=", 1)
-        overrides[k.strip()] = yaml.safe_load(v)
+        overrides[k.strip()] = parse_yaml(v)
     return name, overrides
 
 
@@ -70,7 +69,7 @@ def parse_tune(items):
     grid = {}
     for item in items:
         k, v = item.split("=", 1)
-        grid[k] = [yaml.safe_load(x) for x in v.split(",")]
+        grid[k] = [parse_yaml(x) for x in v.split(",")]
     return grid
 
 
@@ -317,10 +316,20 @@ def main():
         estimate(todo, grid, model_grid, args.estimate, args.out)
         return
     os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
-    trials_path = os.path.splitext(args.out)[0] + ".trials.csv"
-    trials_f, trials, _ = open_csv(trials_path, TRIAL_FIELDS, args.resume)
     f, writer, old_rows = open_csv(args.out, FIELDS, args.resume)
     done = {(r["label"], int(r["n_train"]), int(r["seed"])) for r in old_rows}
+    trials_path = os.path.splitext(args.out)[0] + ".trials.csv"
+    trials_f, trials, old_trials = open_csv(trials_path, TRIAL_FIELDS, args.resume)
+    unfinished = [r for r in old_trials if (r["label"], int(r["n_train"]), int(r["seed"])) not in done]
+    if unfinished:  # trials of a run that was interrupted: it is run again from its first trial
+        trials_f.close()
+        with open(trials_path, "w", newline="", encoding="utf-8") as tf:
+            w = csv.DictWriter(tf, fieldnames=TRIAL_FIELDS)
+            w.writeheader()
+            w.writerows(r for r in old_trials if r not in unfinished)
+        trials_f = open(trials_path, "a", newline="", encoding="utf-8")
+        trials = csv.DictWriter(trials_f, fieldnames=TRIAL_FIELDS)
+        print(f"{trials_path}: dropped {len(unfinished)} trials of interrupted runs (they are run again)")
 
     with f:
         for n in args.n_train:

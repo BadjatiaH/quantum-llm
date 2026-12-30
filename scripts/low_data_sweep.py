@@ -158,6 +158,7 @@ def make_row(spec, name, n, seed, res):
            "entangle": cfg.get("entangle", True) if quantum else "",
            "n_train": n, "seed": seed,
            "trainable": res["params"]["trainable"], "quantum": res["params"]["quantum"],
+           "quantum_effective": res["params"].get("quantum_effective", ""),
            "mixer": res["params"]["mixer"], "hp": res["hp"], "sel_step": sel.get("step", ""),
            "train_seconds": res["train_seconds"], "tune_seconds": res.get("tune_seconds", res["train_seconds"])}
     if res.get("task") == "lm":
@@ -176,7 +177,7 @@ def make_row(spec, name, n, seed, res):
 
 
 FIELDS = ["label", "model", "circuit", "n_qubits", "n_layers", "degree", "angle_norm", "entangle", "n_train", "seed",
-          "trainable", "quantum", "mixer", "hp", "sel_acc", "val_acc", "sel_step", "final_acc",
+          "trainable", "quantum", "quantum_effective", "mixer", "hp", "sel_acc", "val_acc", "sel_step", "final_acc",
           "best_acc", "sel_train_acc", "final_train_acc", "train_seconds", "tune_seconds",
           # LM adapters (mean token cross-entropy, nats; perplexity = exp)
           "sel_loss", "val_loss", "sel_train_loss", "final_loss", "base_loss", "train_tokens"]

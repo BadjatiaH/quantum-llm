@@ -39,6 +39,7 @@ class QuantumMixer(nn.Module):
         self.qnode, weight_shapes = get_circuit(config)
         self.native = config.get("device", "default.qubit") == "torch"
         init_scale = config.get("quantum_init_scale", 0.01)
+        self.n_effective = circuit_param_count(config)  # weights the outputs depend on
         self.weights = nn.ParameterDict({
             k: nn.Parameter(torch.randn(*shape) * init_scale) for k, shape in weight_shapes.items()
         })
@@ -66,25 +67,21 @@ class LinearMixer(nn.Module):
         return torch.cos(self.lin(angles))
 
 
-def circuit_param_count(config):
-    """Number of trainable circuit weights for ``config`` (no QNode built)."""
-    from circuits import CIRCUIT_REGISTRY
-    _, shapes = CIRCUIT_REGISTRY[config.get("circuit", "qufex_circuit")](
-        config.get("n_qubits", 8), config.get("n_layers", 1))
-    total = 0
-    for s in shapes.values():
-        n = 1
-        for d in s:
-            n *= d
-        total += n
-    return total
+def circuit_param_count(config, effective=True):
+    """Circuit weights for ``config``: by default only those the outputs depend on
+    (``circuits.param_counts``; the default circuit has 32, of which 28 are effective),
+    which is what a parameter-matched classical model should match."""
+    from circuits import param_counts
+    total, live = param_counts(config)
+    return live if effective else total
 
 
 class MLPMixer(nn.Module):
     """Classical stand-in with a hidden layer.
 
     ``mixer_hidden``: an int, or ``"match"`` to size the hidden layer so the MLP
-    has about as many parameters as the circuit it replaces (minimum 1 unit).
+    has about as many parameters as the circuit it replaces has effective weights
+    (minimum 1 unit).
     """
 
     def __init__(self, config):
@@ -118,7 +115,7 @@ class FourierMixer(nn.Module):
       cp         CP-factorised coefficients: out_j = sum_r C_jr prod_i <u_ri, b_i(a_i)>.
                  Same function class as ``tensor`` when the rank is large, but
                  with n*(2K+1)*R + n*R parameters; ``fourier_rank: match`` picks
-                 R so the count is close to the circuit's. This is the
+                 R so the count is close to the circuit's effective weights. This is the
                  parameter-matched classical surrogate for the few-parameters
                  (Caro-bound) explanation of a low-data advantage.
 

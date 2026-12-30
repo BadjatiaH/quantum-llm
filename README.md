@@ -50,11 +50,18 @@ inductive-bias result; a null result puts industry claims in context.
 **RQ2: if the quantum head wins at low data, is that just regularisation or having few
 parameters?**
 Caro et al. (2022) bound a circuit's generalisation gap by roughly
-√(T log T / N) for T trainable gates, and our circuit has 32 parameters against
-`fourier_head`'s 52 k. So the same function class is given the same advantages
-classically: L2, a spectral penalty toward simple low-frequency terms, a low-rank
-head, and a factorised model with *exactly* 32 parameters. If the quantum gain
+√(T log T / N) for T trainable gates, and our circuit has 32 parameters (28 of which the
+outputs depend on, see below) against `fourier_head`'s 52 k. So the same function class is
+given the same advantages classically: L2, a spectral penalty toward simple low-frequency
+terms, a low-rank head, and a factorised model with 32 parameters. If the quantum gain
 disappears against these, it was regularisation, not "quantum".
+
+Not every circuit weight counts. A Z rotation in the last layer, followed only by gates that
+commute with Z (CZ, or CNOTs) and the ⟨Z⟩ readout, cannot change any output: it never
+receives a gradient. Every library circuit has some: the default QuFeX has 4 of its 32
+(28 effective); QB-Net, strongly-entangling and re-uploading circuits have one per qubit
+(40 of 48 at 8 qubits, 2 layers). Reports show both counts. The Caro scale and the
+parameter-matched models (`mlp_matched_head`, `fourier_rank: match`) use the effective count.
 
 Both questions are asked for both arms: stages 1–5 (classification) and 6–8 (generative).
 
@@ -219,7 +226,7 @@ model's defining keys (`mixer`, `fourier_mode`, `adapter_type`, and `entangle` f
 
 | name | mixer |
 |---|---|
-| `quantum_head` / `quantum_adapter_lm` | 8-qubit circuit (default QuFeX, 2 layers, 32 parameters) |
+| `quantum_head` / `quantum_adapter_lm` | 8-qubit circuit (default QuFeX, 2 layers, 32 parameters, 28 effective) |
 | `quantum_noent_head` / `quantum_noent_adapter_lm` | the same circuit with every two-qubit gate removed (product state) |
 
 **Same-function-class surrogates (RQ1)**
@@ -236,7 +243,7 @@ model's defining keys (`mixer`, `fourier_mode`, `adapter_type`, and `entangle` f
 | `fourier_l2_head` | L2 penalty on the coefficients | `mixer_l2` |
 | `fourier_spectral_head` | penalty ∝ (total frequency)² per term: favours simple functions | `fourier_spectral` |
 | `fourier_lowrank_head` | coefficient matrix of rank r | `fourier_rank` |
-| `fourier_cp_head` | CP-factorised; `fourier_rank: match` gives exactly the circuit's 32 parameters | `fourier_rank` |
+| `fourier_cp_head` | CP-factorised; `fourier_rank: match` picks the rank closest to the circuit's effective parameters (rank 1 = 32 parameters for the default circuit) | `fourier_rank` |
 
 **Practitioner baselines**
 
@@ -418,8 +425,8 @@ weights are deleted once the chosen trial is copied to the run's own name, unles
 - **Constrained angles.** The default compressor's LayerNorm leaves the circuit n − 2 free
   input directions (6 of 8). Both sides of every RQ1/RQ2 comparison share it, but an
   absolute claim about what 8 qubits can do should cite stage 3's `angle_norm=none` rows.
-- **Caro bound proxy.** T is taken as the number of circuit parameters, not trainable
-  gates; it is not shown for the LM, where tokens are not independent samples.
+- **Caro bound proxy.** T is taken as the number of effective circuit parameters, not
+  trainable gates; it is not shown for the LM, where tokens are not independent samples.
 - **Multiple comparisons.** Holm correction covers each headline table, not the whole
   report; treat the pairwise tables as exploratory.
 - **Simulability.** Up to ~30 qubits these circuits are exactly simulable, so any

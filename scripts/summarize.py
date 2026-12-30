@@ -87,13 +87,15 @@ def load(paths, metric=None):
             train[key][seed] = sign * float(r[train_col])
         if not _blank(r.get("base_loss")):
             base[int(r["n_train"])].append(float(r["base_loss"]))
-        plist[r["label"]].append((int(r["trainable"]), int(r["quantum"]), int(r.get("mixer") or 0)))
+        q = int(r["quantum"])  # effective: the circuit weights the outputs depend on (older CSVs: all)
+        plist[r["label"]].append((int(r["trainable"]), q, int(r.get("mixer") or 0),
+                                  int(r.get("quantum_effective") or q)))
         # function class of a compressed head: (qubits, Fourier degree per input, angle_norm),
         # "" if unknown; CSVs from before angle_norm existed only had the LayerNorm
         nq = r.get("n_qubits") or ""
         fclass[r["label"]].append((nq, r.get("degree") or "", r.get("angle_norm") or ("layer" if nq else "")))
     # median over rows: tuned ranks/layers can change the count from run to run
-    params = {l: tuple(int(np.median([p[i] for p in ps])) for i in range(3)) for l, ps in plist.items()}
+    params = {l: tuple(int(np.median([p[i] for p in ps])) for i in range(4)) for l, ps in plist.items()}
     labels = list(dict.fromkeys(r["label"] for r in rows if r["label"] in plist))
     ns = sorted({n for _, n in acc})
     info = {"metric": metric, "sign": sign, "lm": lm, "train_col": train_col,
@@ -176,8 +178,8 @@ def main():
             ppl = f" (ppl {math.exp(np.mean(v)):.2f})" if lm else ""
             spread = f" ± {np.std(v, ddof=1):.{4 if lm else 3}f}" if len(v) > 1 else ""
             cells.append(f"{np.mean(v):.{4 if lm else 3}f}{spread}{ppl}")
-        t, q, _ = params[l]
-        lines.append(f"| `{l}` | {t} ({q}) | " + " | ".join(cells) + " |")
+        t, q, _, e = params[l]
+        lines.append(f"| `{l}` | {t} ({q}{f', {e} effective' if e != q else ''}) | " + " | ".join(cells) + " |")
 
     lines += ["", "## How to read the comparisons", "",
               f"Δ = mean per-seed difference in {unit} ± std error (Δ > 0: quantum better"
@@ -270,7 +272,8 @@ def main():
         lines += [f"## Generalisation gap ({'eval − train loss' if lm else 'train − eval accuracy'})", "",
                   "Mixer params = trainable parameters in the part that differs between heads. "
                   "Caro et al. bound the gap of a circuit with T trainable gates by about "
-                  "sqrt(T log T / N); `caro` gives that scale for quantum models (T = circuit params"
+                  "sqrt(T log T / N); `caro` gives that scale for quantum models (T = circuit weights "
+                  "the outputs depend on"
                   + ("; not shown for the LM, where tokens are not independent samples). " if lm else "). ") +
                   "ρ = Spearman correlation between log mixer params and the gap, across the compressed "
                   "heads (mixer params > 0; they share compressor and output layer, so only the mixer "
@@ -278,7 +281,7 @@ def main():
                   "| model | mixer params | " + " | ".join(f"n={n}" for n in ns) + " |",
                   "|---|---|" + "---|" * len(ns)]
         for l in labels:
-            T = params[l][1]
+            T = params[l][3]
             cells = []
             for n in ns:
                 g = list(gap.get((l, n), {}).values())

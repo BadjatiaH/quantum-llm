@@ -365,7 +365,37 @@ def test_cp_match_has_circuit_param_count():
     from models.quantum_layers import FourierMixer, circuit_param_count
     cfg = {"circuit": "qufex_circuit", "n_qubits": 8, "n_layers": 2, "fourier_mode": "cp", "fourier_rank": "match"}
     m = FourierMixer(cfg)
-    assert sum(p.numel() for p in m.parameters()) == circuit_param_count(cfg) == 32
+    assert circuit_param_count(cfg, effective=False) == 32 and circuit_param_count(cfg) == 28
+    assert sum(p.numel() for p in m.parameters()) == 32   # rank 1: the CP size closest to 28
+
+
+def test_effective_circuit_params_are_the_ones_outputs_depend_on():
+    """A last-layer Z rotation commutes with the Z-type gates after it and with the <Z>
+    readout, so no output depends on it; PennyLane's own gradients agree."""
+    from circuits import param_counts
+    qnode, shapes = get_circuit({"circuit": "qufex_circuit", "n_qubits": 4, "n_layers": 2,
+                                 "device": "default.qubit"})
+    torch.manual_seed(0)
+    w = {k: (torch.rand(s, dtype=torch.float64) * 6).requires_grad_() for k, s in sorted(shapes.items())}
+    x = (torch.rand(5, 4, dtype=torch.float64) * 2 - 1) * 3
+    out = torch.stack(list(qnode(x, **w)), -1)
+    g = torch.autograd.grad((out * torch.randn(5, 4, dtype=torch.float64)).sum(), list(w.values()))
+    g = dict(zip(w, g))
+    assert g["weights_u1"][-1, :, 1].abs().max() < 1e-12             # last RZ on the first half: dead
+    assert (g["weights_u1"][:-1].abs() > 1e-6).all() and (g["weights_u2"].abs() > 1e-6).all()
+    assert param_counts({"circuit": "qufex_circuit", "n_qubits": 4, "n_layers": 2}) == (16, 14)
+    for c in ("qbnet_circuit", "strongly_entangling", "reupload_circuit"):  # one per qubit
+        assert param_counts({"circuit": c, "n_qubits": 4, "n_layers": 2}) == (24, 20)
+    head = get_model({"model": "quantum_head", "random_backbone": ENC, "n_qubits": 4, "n_layers": 2})
+    lm = get_model({"model": "quantum_adapter_lm", "random_backbone": DEC, "n_qubits": 4, "n_layers": 2,
+                    "adapter_layers": 2})
+    assert count_parameters(head)["quantum"] == 16 and count_parameters(head)["quantum_effective"] == 14
+    assert count_parameters(lm)["quantum"] == 32 and count_parameters(lm)["quantum_effective"] == 28
+    assert count_parameters(get_model({"model": "fourier_head", "random_backbone": ENC}))["quantum_effective"] == 0
+    from circuits import _PARAM_COUNTS
+    _PARAM_COUNTS.clear()
+    with torch.no_grad():  # diagnose.py builds models under no_grad, before anything was counted
+        assert get_model({"model": "quantum_head", "random_backbone": ENC, "n_qubits": 4}).mixer.n_effective == 6
 
 
 def test_penalties_reach_the_loss():

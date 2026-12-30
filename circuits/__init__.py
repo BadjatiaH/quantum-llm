@@ -106,3 +106,44 @@ def default_diff_method(device, shots=None):
 def max_frequency(config):
     """Highest frequency per input in the circuit's Fourier series."""
     return ENCODINGS_PER_QUBIT[config.get("circuit", "qufex_circuit")](config.get("n_layers", 1))
+
+
+def param_counts(config):
+    """(all, effective) circuit weights for ``config``. A weight is effective if the outputs
+    depend on it: a Z rotation in the last layer, followed only by gates that commute with
+    Z (CZ, or CNOTs, which map Z-products to Z-products) and the <Z> readout, is not, and
+    every library circuit has some (qufex at 8 qubits: 4 of 32; the others: one per qubit).
+    Measured once per circuit shape: gradients at random points, in float64. Above 16
+    qubits that simulation is costly, so every weight is counted as effective."""
+    key = (config.get("circuit", "qufex_circuit"), config.get("n_qubits", 8), config.get("n_layers", 1),
+           bool(config.get("entangle", True)))
+    if key not in _PARAM_COUNTS:
+        _PARAM_COUNTS[key] = _count_params(*key)
+    return _PARAM_COUNTS[key]
+
+
+_PARAM_COUNTS = {}
+
+
+def _count_params(name, n_qubits, n_layers, entangle):
+    import math
+    import torch
+    if n_qubits > 16:
+        _, shapes = CIRCUIT_REGISTRY[name](n_qubits, n_layers, entangle=entangle)
+        total = sum(math.prod(s) for s in shapes.values())
+        return total, total
+    qnode, shapes = get_circuit({"circuit": name, "n_qubits": n_qubits, "n_layers": n_layers,
+                                 "entangle": entangle, "device": "torch"})
+    keys = sorted(shapes)
+    g = torch.Generator().manual_seed(0)
+    live = {k: torch.zeros(shapes[k], dtype=torch.bool) for k in keys}
+    with torch.enable_grad():  # models are also built under no_grad (diagnose.py)
+        for _ in range(4):  # a random combination of the outputs, at 4 random points
+            w = {k: (torch.rand(shapes[k], generator=g, dtype=torch.float64) * 2 * math.pi).requires_grad_()
+                 for k in keys}
+            x = (torch.rand(1, n_qubits, generator=g, dtype=torch.float64) * 2 - 1) * math.pi
+            r = torch.randn(n_qubits, generator=g, dtype=torch.float64)
+            out = torch.stack(list(qnode(x, **w)), -1)[0]
+            for k, grad in zip(keys, torch.autograd.grad((out * r).sum(), [w[k] for k in keys])):
+                live[k] |= grad.abs() > 1e-9
+    return sum(v.numel() for v in live.values()), sum(int(v.sum()) for v in live.values())

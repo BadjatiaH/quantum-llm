@@ -207,16 +207,19 @@ def n_trials(grid, has_mixer):
     return total
 
 
-def expected_tags(spec, grid, model_grid):
-    """The hp tags run_tuned records for ``spec`` under this grid (empty set: not tuned)."""
+def expected_tags(spec, grid, model_grid, mixer=None):
+    """The hp tags run_tuned records for ``spec`` under this grid (empty set: not tuned).
+    ``mixer``: whether the model has mixer weights (default: has_mixer(spec)); without, the
+    mixer_lr axis is dropped, as run_tuned does once a trial reports no mixer weights."""
     name, _ = parse_spec(spec)
     g = grid_for(spec, grid, model_grid)
     if not g or name in SKLEARN_MODELS:
         return set()
+    mixer = has_mixer(spec) if mixer is None else mixer
     keys, tags = list(g), set()
     for combo in itertools.product(*(g[k] for k in keys)):
         hp = dict(zip(keys, combo))
-        if not has_mixer(name):
+        if not mixer:
             hp.pop("mixer_lr", None)
         tags.add(";".join(f"{k}={v}" for k, v in hp.items()))
     return tags
@@ -250,7 +253,10 @@ def stale_runs(rows, trials, specs, sizes, seeds, grid, model_grid, fingerprint=
         key = (r["label"], int(r["n_train"]), int(r["seed"]))
         if key[0] not in specs or key[1] not in sizes or key[2] not in seeds:
             continue
-        if key in recorded and recorded[key] != expected_tags(key[0], grid, model_grid):
+        # either tag set is this grid's: run_tuned drops mixer_lr when the trained model turns
+        # out to have no mixer weights, whatever its name suggests
+        if key in recorded and recorded[key] not in (expected_tags(key[0], grid, model_grid, True),
+                                                     expected_tags(key[0], grid, model_grid, False)):
             stale.add(key)
         if fingerprint and r.get("config") and r["config"] != fingerprint:
             stale.add(key)
@@ -264,11 +270,17 @@ def _read_rows(path):
         return list(csv.DictReader(f))
 
 
-def has_mixer(name):
-    """Whether a registry model has mixer weights (the mixer_lr axis then matters)."""
+def has_mixer(spec):
+    """Whether a model spec has mixer weights (the mixer_lr axis then matters), from its
+    registry entry and the spec's own overrides (``quantum_head@mixer=identity`` has none)."""
+    name, overrides = parse_spec(spec)
     if name in SKLEARN_MODELS:
         return False
-    return MODEL_REGISTRY[name].defaults.get("mixer") not in (None, "identity")
+    build = MODEL_REGISTRY[name]
+    cfg = {**build.defaults, **overrides}
+    if build.cls.__name__ == "LinearHeadClassifier" or cfg.get("adapter_type") == "bottleneck":
+        return False  # no mixer at all
+    return cfg.get("mixer", "quantum") != "identity"  # the identity mixer has no weights
 
 
 def estimate(todo, grid, model_grid, timing_paths, out):
@@ -304,7 +316,7 @@ def estimate(todo, grid, model_grid, timing_paths, out):
     for n, seed, spec in todo:
         name, _ = parse_spec(spec)
         g = grid_for(spec, grid, model_grid)
-        k = n_trials(g, has_mixer(name)) if g and name not in SKLEARN_MODELS else 1
+        k = n_trials(g, has_mixer(spec)) if g and name not in SKLEARN_MODELS else 1
         t, how[spec] = per_run(spec, name)
         runs, trials, total = rows.get(spec, (0, 0, 0.0))
         rows[spec] = (runs + 1, trials + k, total + k * t)

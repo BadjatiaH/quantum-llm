@@ -14,7 +14,7 @@ def _with(cls, **defaults):
     """Register a class with config defaults (explicit config keys win)."""
     def build(config, **kwargs):
         return cls(config={**defaults, **config}, **kwargs)
-    build.defaults = defaults
+    build.defaults, build.cls = defaults, cls
     return build
 
 

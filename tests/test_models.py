@@ -929,6 +929,38 @@ def test_resume_reruns_a_run_tuned_on_another_grid(tmp_path):
     assert len(list(csv.DictReader(open(out)))) == 2
 
 
+def test_sweep_knows_which_specs_have_mixer_weights(tmp_path):
+    """has_mixer decides whether the mixer_lr axis is tuned (and what a resume expects to find
+    in *.trials.csv); it must agree with the model a spec builds, overrides included."""
+    import csv
+    import subprocess
+    import warnings
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"))
+    from low_data_sweep import has_mixer, parse_spec
+    from models import MODEL_REGISTRY
+    specs = list(MODEL_REGISTRY) + ["quantum_head@mixer=identity", "compress_only_head@mixer=mlp",
+                                    "linear_head@mixer=quantum", "bottleneck_adapter_lm@mixer=quantum"]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # the overrides are warned about: not the model the name says
+        for spec in specs:
+            name, ov = parse_spec(spec)
+            m = get_model({"model": name, "n_qubits": 4, "device": "torch", **ov,
+                           "random_backbone": DEC if name.endswith("_lm") else ENC})
+            assert has_mixer(spec) == (count_parameters(m)["mixer"] > 0), spec
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    out = tmp_path / "m.csv"
+    cmd = [sys.executable, "scripts/low_data_sweep.py", "--config", "configs/smoke_test.yaml", "--resume",
+           "--set", "n_val=8", "steps=2", "output_dir=null", "--tune", "mixer_lr=0.001,0.01",
+           "--models", "compress_only_head@mixer=mlp", "quantum_head@mixer=identity", "--n-train", "16",
+           "--seeds", "0", "--out", str(out)]
+    subprocess.run(cmd, cwd=root, check=True, capture_output=True)
+    hp = {r["label"]: r["hp"] for r in csv.DictReader(open(out))}
+    assert hp["quantum_head@mixer=identity"] == "" and hp["compress_only_head@mixer=mlp"] in (
+        "mixer_lr=0.001", "mixer_lr=0.01")
+    text = subprocess.run(cmd, cwd=root, check=True, capture_output=True, text=True).stdout
+    assert "another grid" not in text and len(list(csv.DictReader(open(out)))) == 2
+
+
 def test_figures_give_every_model_its_own_style_and_rank_gaps_by_effective_params(tmp_path):
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"))
     from summarize import draw_figures, effective_mixer, mixer_label, series_styles

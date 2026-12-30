@@ -425,6 +425,11 @@ weights are deleted once the chosen trial is copied to the run's own name, unles
   loading path (tokenizer, `from_pretrained`, `load_dataset`) with tiny stand-in models
   and SST-2 / WikiText-shaped local data, but not on MiniLM, SmolLM2 or the real datasets;
   the first real numbers come from running the stages.
+- **SST-2 trains on phrases, evaluates on sentences.** GLUE's SST-2 train split holds the
+  treebank's labelled phrases (67k examples from about 8.5k sentences, many only a few
+  words long); validation is 872 full sentences. Every model sees the same subsets, so
+  comparisons are fair, but a 16-example subset is mostly short phrases, and absolute
+  accuracies are not comparable with papers that train on full sentences.
 - **One dataset per arm.** A second classification dataset would show the result isn't
   specific to SST-2; a domain corpus (`text_file:`) gives the LM arm a stronger signal,
   since WikiText is close to SmolLM's pretraining data.

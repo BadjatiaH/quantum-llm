@@ -38,10 +38,10 @@
     python scripts/diagnose.py scan --circuits qufex_circuit qbnet_circuit reupload_circuit \
         --qubits 2 4 6 8 10 --layers 1 2 4 --out results/grad_scan.csv
 
-   Variance of dC/d(theta), C = mean_i <Z_i>, averaged over all parameters,
-   over random weights and inputs. Exponential decay
-   with qubit count is the barren-plateau signature: it tells you how far you
-   can scale before training stalls.
+   Variance of dC/d(theta), C = mean_i <Z_i>, over random weights and inputs,
+   averaged over the parameters the outputs depend on (dead last-layer Z rotations
+   are left out). Exponential decay with qubit count is the barren-plateau
+   signature: it tells you how far you can scale before training stalls.
 """
 import argparse
 import csv

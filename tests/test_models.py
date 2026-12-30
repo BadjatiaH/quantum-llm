@@ -829,6 +829,25 @@ def test_resume_drops_trials_of_an_interrupted_run(tmp_path):
         (s, f"lr={lr}") for s in ("0", "1") for lr in ("0.001", "0.003"))
 
 
+def test_figures_give_every_model_its_own_style_and_rank_gaps_by_effective_params(tmp_path):
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"))
+    from summarize import draw_figures, effective_mixer, mixer_label, series_styles
+    labels = [f"model_{i}" for i in range(30)] + ["quantum_head"]
+    st = series_styles(labels, ["quantum_head"])
+    assert list(st)[0] == "quantum_head" and st["quantum_head"]["ls"] == "-"
+    assert len({(v["color"], v["marker"]) for v in st.values()}) == len(labels)  # hue x marker, never repeated
+    assert effective_mixer((1300, 32, 32, 28)) == 28 and mixer_label((1300, 32, 32, 28)) == "32 (28 effective)"
+    assert effective_mixer((1500, 0, 280, 0)) == 280 and mixer_label((1500, 0, 280, 0)) == "280"
+    acc = {("quantum_head", 16): {0: 0.6, 1: 0.62}, ("mlp_head", 16): {0: 0.58, 1: 0.6}}
+    params = {"quantum_head": (1300, 32, 32, 28), "mlp_head": (1500, 0, 280, 0)}
+    args = (["quantum_head", "mlp_head"], ["quantum_head"], [16], acc)
+    rest = (params, {"lm": False, "sign": 1.0, "base": {}}, "training examples", "sel_acc", {})
+    assert draw_figures(str(tmp_path / "one"), *args, {k: {0: 0.1, 1: 0.2} for k in acc}, *rest)  # one size
+    assert (tmp_path / "one.png").exists() and (tmp_path / "one_gengap.png").exists()
+    assert not draw_figures(str(tmp_path / "nogap"), *args, {}, *rest)
+    assert (tmp_path / "nogap.png").exists() and not (tmp_path / "nogap_gengap.png").exists()
+
+
 def test_a_value_the_spec_sets_is_not_tuned_over():
     """fourier_cp_head@fourier_rank=match must stay at the matched rank even when
     --tune-model tunes fourier_cp_head's rank (the trial's value used to win)."""

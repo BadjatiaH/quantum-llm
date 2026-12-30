@@ -7,6 +7,8 @@ Writes:
   <out>.md    mean ± std accuracy per model and n_train, plus paired comparisons
               of the quantum model against every classical baseline
   <out>.png   accuracy vs training-set size with error bars
+  <out>_gengap.png   generalisation gap of each compressed head at the smallest and
+              largest size, rows sorted by (effective) mixer parameters
 
 Accuracy is ``sel_acc`` when the sweep had a validation split (eval accuracy
 at the best-validation checkpoint, after per-model LR tuning if ``--tune`` was
@@ -47,6 +49,114 @@ def console_safe():  # same as utils.console_safe, without importing torch
 TRAIN_COLUMN = {  # train score at the same checkpoint as the metric (for the generalisation gap)
     "sel_acc": "sel_train_acc", "final_acc": "final_train_acc", "sel_loss": "sel_train_loss"}
 
+
+# Figures: categorical hues in a fixed, colour-blind-checked order (the dataviz reference
+# palette), never cycled; past eight series the marker changes, so no two series share
+# both hue and marker. Text and chrome stay in neutral inks.
+SLOTS = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"]
+MARKERS = ["o", "s", "^", "D", "v", "P", "X", "h"]
+INK, INK2, GRID, AXIS = "#191919", "#666666", "#e7e7e7", "#c2c2c2"
+
+
+def effective_mixer(p):
+    """Mixer parameters the outputs depend on, from (trainable, quantum, mixer, quantum_effective):
+    a circuit's dead weights (last-layer Z rotations, see circuits.param_counts) left out."""
+    return p[2] - (p[1] - p[3])
+
+
+def mixer_label(p):
+    e = effective_mixer(p)
+    return f"{p[2]:,}" + (f" ({e:,} effective)" if e != p[2] else "")
+
+
+def series_styles(labels, quantum):
+    """One style per model, shared by every figure of a summary: quantum models first (solid,
+    heavier), then the classical ones (dashed); hue by position, marker by block of eight."""
+    order = [l for l in labels if l in quantum] + [l for l in labels if l not in quantum]
+    return {l: {"color": SLOTS[i % len(SLOTS)], "marker": MARKERS[(i // len(SLOTS)) % len(MARKERS)],
+                "ls": "-" if l in quantum else (0, (5, 3)), "lw": 1.8 if l in quantum else 1.1}
+            for i, l in enumerate(order)}
+
+
+def draw_figures(out, labels, quantum, ns, acc, gap, params, info, size, metric, rho):
+    """<out>.png: score vs training-set size; <out>_gengap.png (when train scores exist):
+    generalisation gap per compressed head, rows sorted by effective mixer parameters."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    lm, sign = info["lm"], info["sign"]
+    styles = series_styles(labels, quantum)
+    rc = {"axes.edgecolor": AXIS, "axes.labelcolor": INK2, "xtick.color": INK2, "ytick.color": INK2,
+          "text.color": INK, "axes.titlecolor": INK, "legend.frameon": False, "font.size": 9}
+    with plt.rc_context(rc):
+        fig, ax = plt.subplots(figsize=(8, 5))
+        handles = {}
+        for l in labels:
+            xs, ms, ss = [], [], []
+            for n in ns:
+                v = [sign * x for x in acc.get((l, n), {}).values()]
+                if v:
+                    xs.append(n); ms.append(np.mean(v)); ss.append(np.std(v, ddof=1) if len(v) > 1 else 0)
+            if xs:
+                st = styles[l]
+                handles[l] = ax.errorbar(xs, ms, yerr=ss, color=st["color"], ls=st["ls"], lw=st["lw"],
+                                         marker=st["marker"], ms=5, mec="white", mew=0.8, capsize=2.5,
+                                         elinewidth=0.8, zorder=3 if l in quantum else 2)
+        if info["base"]:  # reference line, named at its end
+            b = float(np.mean(list(info["base"].values())))
+            ax.axhline(b, color=INK2, ls=(0, (6, 4)), lw=0.75, zorder=1)
+            ax.annotate(f"base model {b:.4f}", xy=(1, b), xycoords=("axes fraction", "data"),
+                        xytext=(-4, 3), textcoords="offset points", ha="right", va="bottom",
+                        fontsize=8, color=INK2)
+        ax.set_xscale("log", base=2)
+        ax.set_xticks(ns, [f"{n:,}" for n in ns])
+        ax.minorticks_off()
+        ax.set_xlabel(size)
+        ax.set_ylabel(f"eval {'loss (nats/token)' if lm else 'accuracy'} ({metric})")
+        ax.grid(color=GRID, lw=0.6)
+        ax.set_axisbelow(True)
+        ax.spines[["top", "right"]].set_visible(False)
+        order = [l for l in styles if l in handles]
+        ax.legend([handles[l] for l in order], order, loc="upper left", bbox_to_anchor=(1.01, 1),
+                  fontsize=8, ncol=1 if len(order) <= 24 else 2, handlelength=2.6)
+        fig.savefig(out + ".png", dpi=150, bbox_inches="tight")
+        plt.close(fig)
+
+        rows = [l for l in labels if params[l][2] > 0 and any(gap.get((l, n)) for n in ns)]
+        panels = list(dict.fromkeys(n for n in (ns[0], ns[-1]) if any(gap.get((l, n)) for l in rows)))
+        if not rows or not panels:
+            return False
+        rows.sort(key=lambda l: (effective_mixer(params[l]), l))
+        fig, axes = plt.subplots(1, len(panels), figsize=(5.2 * len(panels) + 2.5, 1.2 + 0.3 * len(rows)),
+                                 sharey=True, squeeze=False)
+        for ax, n in zip(axes[0], panels):
+            for i, l in enumerate(rows):
+                g = list(gap.get((l, n), {}).values())
+                if g:
+                    q = l in quantum
+                    ax.errorbar(np.mean(g), i, xerr=np.std(g, ddof=1) if len(g) > 1 else 0,
+                                fmt="D" if q else "o", color=SLOTS[0] if q else SLOTS[1], ms=6 if q else 5,
+                                mec="white", mew=0.8, capsize=2.5, elinewidth=0.8, zorder=3)
+            ax.axvline(0, color=AXIS, lw=0.8, zorder=1)
+            r = rho.get(n)
+            ax.set_title(f"{n:,} {size}" + (f"  ·  ρ(log params, gap) = {r:+.2f}" if r is not None else ""),
+                         fontsize=9)
+            ax.set_xlabel("eval − train loss" if lm else "train − eval accuracy")
+            ax.grid(axis="x", color=GRID, lw=0.6)
+            ax.set_axisbelow(True)
+            ax.spines[["top", "right"]].set_visible(False)
+        first = axes[0][0]
+        first.set_yticks(range(len(rows)), [f"{l}  ·  {mixer_label(params[l])}" for l in rows], fontsize=8)
+        first.set_ylim(len(rows) - 0.5, -0.5)  # fewest mixer parameters at the top
+        first.set_ylabel("compressed heads, by mixer parameters")
+        keys = [plt.Line2D([], [], ls="", marker=m, color=c, ms=6, mec="white", mew=0.8)
+                for m, c in (("D", SLOTS[0]), ("o", SLOTS[1]))]
+        fig.legend(keys, ["quantum", "classical"], loc="lower right", bbox_to_anchor=(1, 1), ncol=2,
+                   fontsize=8)
+        fig.tight_layout()
+        fig.savefig(out + "_gengap.png", dpi=150, bbox_inches="tight")
+        plt.close(fig)
+    return True
 
 def _blank(v):
     return v in (None, "")
@@ -267,6 +377,7 @@ def main():
 
     # Generalisation gap vs parameter count (RQ2, Caro et al. 2022: gap ~ sqrt(T log T / N))
     gap = {k: {s_: train[k][s_] - acc[k][s_] for s_ in acc[k] if s_ in train[k]} for k in acc}
+    rho = {}  # n -> Spearman rho(log effective mixer params, gap), for the figure
     if any(gap.values()):
         from scipy import stats
         lines += [f"## Generalisation gap ({'eval − train loss' if lm else 'train − eval accuracy'})", "",
@@ -275,9 +386,10 @@ def main():
                   "sqrt(T log T / N); `caro` gives that scale for quantum models (T = circuit weights "
                   "the outputs depend on"
                   + ("; not shown for the LM, where tokens are not independent samples). " if lm else "). ") +
-                  "ρ = Spearman correlation between log mixer params and the gap, across the compressed "
-                  "heads (mixer params > 0; they share compressor and output layer, so only the mixer "
-                  "differs). Negative or ~0 ρ means parameter count does not explain who overfits.", "",
+                  "ρ = Spearman correlation between log effective mixer params (a circuit's dead weights "
+                  "left out) and the gap, across the compressed heads (mixer params > 0; they share "
+                  "compressor and output layer, so only the mixer differs). Negative or ~0 ρ means "
+                  "parameter count does not explain who overfits.", "",
                   "| model | mixer params | " + " | ".join(f"n={n}" for n in ns) + " |",
                   "|---|---|" + "---|" * len(ns)]
         for l in labels:
@@ -287,13 +399,14 @@ def main():
                 g = list(gap.get((l, n), {}).values())
                 caro = f" (caro {math.sqrt(T * math.log(T) / n):.2f})" if T > 1 and not lm else ""
                 cells.append(f"{np.mean(g):+{fmt}}{caro}" if g else "–")
-            lines.append(f"| `{l}` | {params[l][2]} | " + " | ".join(cells) + " |")
+            lines.append(f"| `{l}` | {mixer_label(params[l])} | " + " | ".join(cells) + " |")
         rho_cells = []
         for n in ns:
-            pts = [(math.log1p(params[l][2]), np.mean(list(gap[(l, n)].values())))
+            pts = [(math.log1p(effective_mixer(params[l])), np.mean(list(gap[(l, n)].values())))
                    for l in labels if gap.get((l, n)) and params[l][2] > 0]
-            if len(pts) >= 4:
-                r = stats.spearmanr(*zip(*pts))
+            r = stats.spearmanr(*zip(*pts)) if len(pts) >= 4 else None
+            if r is not None and not math.isnan(r.statistic):
+                rho[n] = float(r.statistic)
                 rho_cells.append(f"{r.statistic:+.2f} (p={r.pvalue:.2g})")
             else:
                 rho_cells.append("–")
@@ -314,45 +427,8 @@ def main():
         f.write("\n".join(lines) + "\n")
     print("\n".join(lines))
 
-    import matplotlib
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-    fig, ax = plt.subplots(figsize=(8, 5))
-    for l in labels:
-        xs, ms, ss = [], [], []
-        for n in ns:
-            v = [sign * x for x in acc.get((l, n), {}).values()]
-            if v:
-                xs.append(n); ms.append(np.mean(v)); ss.append(np.std(v, ddof=1) if len(v) > 1 else 0)
-        style = "-" if l in quantum else "--"
-        ax.errorbar(xs, ms, yerr=ss, fmt=style + "o", capsize=3, label=l, lw=2 if l in quantum else 1)
-    ax.set_xscale("log", base=2)
-    if info["base"]:
-        ax.axhline(np.mean(list(info["base"].values())), color="k", ls=":", lw=1, label="base model")
-    ax.set_xlabel(size)
-    ax.set_ylabel(f"eval {'loss (nats/token)' if lm else 'accuracy'} ({metric})")
-    ax.grid(alpha=0.3)
-    ax.legend(fontsize=8)
-    fig.tight_layout()
-    fig.savefig(args.out + ".png", dpi=150)
-
-    if any(gap.values()):
-        fig, axes = plt.subplots(1, 2, figsize=(11, 4.5), sharey=True)
-        for ax, n in zip(axes, (ns[0], ns[-1])):
-            for l in labels:
-                g = list(gap.get((l, n), {}).values())
-                if g and params[l][2] > 0:
-                    ax.scatter(params[l][2], np.mean(g), marker="*" if l in quantum else "o",
-                               s=120 if l in quantum else 50)
-                    ax.annotate(l, (params[l][2], np.mean(g)), fontsize=6, alpha=0.8)
-            ax.set_xscale("log")
-            ax.set_title(f"n_train = {n}")
-            ax.set_xlabel("mixer parameters (compressed heads)")
-            ax.grid(alpha=0.3)
-        axes[0].set_ylabel("eval − train loss" if lm else "train − eval accuracy")
-        fig.tight_layout()
-        fig.savefig(args.out + "_gengap.png", dpi=150)
-    print(f"\nwrote {args.out}.md, {args.out}.png" + (f", {args.out}_gengap.png" if any(gap.values()) else ""))
+    gengap = draw_figures(args.out, labels, quantum, ns, acc, gap, params, info, size, metric, rho)
+    print(f"\nwrote {args.out}.md, {args.out}.png" + (f", {args.out}_gengap.png" if gengap else ""))
 
 
 if __name__ == "__main__":

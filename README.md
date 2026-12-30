@@ -278,7 +278,7 @@ model's defining keys (`mixer`, `fourier_mode`, `adapter_type`, and `entangle` f
 | Headline | quantum − best classical model |
 | RQ1 | quantum − `fourier_head` (the exact surrogate) of the *same function class*: same qubits, Fourier degree per input and angle normalisation (CSV columns `n_qubits`, `degree`, `angle_norm`); `–` when no such surrogate was run |
 | RQ2 | quantum − best regularised / parameter-limited surrogate, matched the same way |
-| Generalisation gap | train − test per model, with the Caro scale for quantum models (T = effective circuit parameters) and the correlation between parameter count and gap |
+| Generalisation gap | train − test per model, with the Caro scale for quantum models (T = effective circuit parameters) and the correlation between (effective) parameter count and gap; `<out>_gengap.png` plots the gaps at the smallest and largest size, models sorted by parameter count |
 | All pairwise | quantum − every other model |
 
 Each cell is `Δ ± s.e., wins/seeds, p` (paired t-test, or the exact sign test when every

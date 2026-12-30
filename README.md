@@ -388,7 +388,7 @@ protocol; `smoke_*.yaml` run offline.
 
 | key | meaning |
 |---|---|
-| `model` | a registry name (see [Models](#models)); it also sets `mixer`, `fourier_mode`, `adapter_type` and `entangle`, and a config that overrides those is warned about |
+| `model` | a registry name (see [Models](#models)); it also sets the keys that define it (`mixer`, `fourier_mode`, `adapter_type`, or `entangle: false` for the `_noent` models), and a config that overrides one of them is warned about |
 | `seed` | fixes the training subset, the batch order and the initialisation |
 | `backbone` / `random_backbone` | HF hub id, or a config dict for an offline random model; `tokenizer`: another tokenizer than the backbone's |
 | `dataset.*`, `text_file`, `synthetic` | data source: an HF dataset (`dataset.name`, `subset`, `text_field`, `label_field`, `train_split`, `eval_split`, and for the LM `val_split`; e.g. another classification dataset), local text for the LM (cut 90/5/5), or offline synthetic data |

@@ -663,6 +663,10 @@ def test_random_backbone_embeddings_are_cached_per_seed(hf_assets, tmp_path):
     rand = {**real, "random_backbone": ENC}
     assert _cache_key({**real, "seed": 0}, "eval") == _cache_key({**real, "seed": 1}, "eval")
     assert _cache_key({**rand, "seed": 0}, "eval") != _cache_key({**rand, "seed": 1}, "eval")
+    val = {**real, "n_val": 8, "seed": 0}  # the validation set depends on the seed, not on n_train
+    assert _cache_key(val, "val") == _cache_key({**val, "n_train": 64}, "val")
+    assert _cache_key(val, "val") != _cache_key({**val, "seed": 1}, "val")
+    assert _cache_key(val, "train") != _cache_key({**val, "n_train": 64}, "train")
 
 
 @pytest.mark.parametrize("dtype", ["float16", "bfloat16"])
@@ -677,12 +681,21 @@ def test_half_precision_classification_backbone(hf_assets, tmp_path, dtype):
 
 
 def test_training_subsets_are_nested_across_sizes():
+    """For a seed: training subsets nested across sizes, one validation set for all of them
+    (disjoint from every subset), and different seeds draw different data."""
     import random
-    from data import balanced_subsample
-    labels = [random.Random(1).randint(0, 1) for _ in range(2000)]
+    from data import balanced_subsample, train_val_indices
+    rng = random.Random(1)
+    labels = [rng.randint(0, 1) for _ in range(2000)]
     for seed in range(3):
         sets = [set(balanced_subsample(labels, n, seed)) for n in (16, 32, 128, 1024)]
         assert all(a < b for a, b in zip(sets, sets[1:]))
+        split = [train_val_indices(labels, n, 200, seed) for n in (16, 32, 128, 1024, None)]
+        trains, vals = [set(t) for t, _ in split], [tuple(sorted(v)) for _, v in split]
+        assert all(a < b for a, b in zip(trains, trains[1:]))              # nested, up to all the rest
+        assert len(set(vals)) == 1 and not trains[-1] & set(vals[0])       # same val at every size
+        assert sum(labels[i] for i in vals[0]) == 100                      # class-balanced
+    assert train_val_indices(labels, 16, 200, 0)[0] != train_val_indices(labels, 16, 200, 1)[0]
 
 
 def test_all_training_data_with_a_validation_set(hf_assets):

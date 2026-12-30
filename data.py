@@ -38,15 +38,21 @@ def disjoint_val(labels, train_idx, n_val, seed):
 
 
 def train_val_indices(labels, n_train, n_val, seed):
-    """(train indices, validation indices or None), disjoint. With ``n_train`` None (all
-    the data) and ``n_val`` set, the validation set is carved out first and the rest is
-    trained on; otherwise the validation set comes from what the training subset left."""
-    if n_train is None and n_val:
-        val_idx = balanced_subsample(labels, n_val, seed + 100_003)
-        taken = set(val_idx)
-        return [i for i in range(len(labels)) if i not in taken], val_idx
-    train_idx = balanced_subsample(labels, n_train, seed)
-    return train_idx, (disjoint_val(labels, train_idx, n_val, seed) if n_val else None)
+    """(train indices, validation indices or None), disjoint.
+
+    The validation set is drawn first, from the whole split, so for a seed it is the same
+    at every ``n_train``; the training subset is then drawn from the rest (``None``: all of
+    it), and stays nested across sizes. A learning curve then changes only the training
+    data, not the examples checkpoints and hyperparameters are selected on."""
+    if not n_val:
+        return balanced_subsample(labels, n_train, seed), None
+    val_idx = balanced_subsample(labels, n_val, seed + 100_003)
+    taken = set(val_idx)
+    rest = [i for i in range(len(labels)) if i not in taken]
+    if n_train is None:
+        return rest, val_idx
+    sub = balanced_subsample([labels[i] for i in rest], n_train, seed)
+    return [rest[j] for j in sub], val_idx
 
 
 def _column(split, name):

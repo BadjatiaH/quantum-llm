@@ -207,6 +207,8 @@ The scripts behind the stages can be used directly:
 - **Paired seeds.** A seed fixes the training subset, so every model sees the same data
   at a given (size, seed); comparisons are per-seed differences. Subsets are nested
   across sizes: for a seed, the 16 examples are part of the 32, which are part of the 64.
+  The validation set is drawn first, so for a seed it is the same at every size: along a
+  learning curve only the training data changes.
 - **Strongest opponent.** Headline tables compare against the *best* classical model at
   each size, picked on validation, with Holm correction over the table.
 
@@ -267,11 +269,11 @@ model's defining keys (`mixer`, `fourier_mode`, `adapter_type`, and `entangle` f
 
 | section | answers |
 |---|---|
-| Scores | mean ± std per model and size (LM: loss with perplexity, plus the base model) |
+| Scores | mean ± std per model and size (LM: loss with perplexity, plus the base model); parameters as `total (circuit, effective)` |
 | Headline | quantum − best classical model |
-| RQ1 | quantum − `fourier_head` (the exact surrogate) of the *same function class*: same qubits and Fourier degree per input (CSV columns `n_qubits`, `degree`); `–` when no such surrogate was run |
+| RQ1 | quantum − `fourier_head` (the exact surrogate) of the *same function class*: same qubits, Fourier degree per input and angle normalisation (CSV columns `n_qubits`, `degree`, `angle_norm`); `–` when no such surrogate was run |
 | RQ2 | quantum − best regularised / parameter-limited surrogate, matched the same way |
-| Generalisation gap | train − test per model, with the Caro scale for quantum models and the correlation between parameter count and gap |
+| Generalisation gap | train − test per model, with the Caro scale for quantum models (T = effective circuit parameters) and the correlation between parameter count and gap |
 | All pairwise | quantum − every other model |
 
 Each cell is `Δ ± s.e., wins/seeds, p` (paired t-test, or the exact sign test when every

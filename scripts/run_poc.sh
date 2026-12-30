@@ -128,11 +128,13 @@ case "$STAGE" in
       "$PY" scripts/diagnose.py run "${FILES[@]}" --out results/diagnostics.json
       "$PY" scripts/diagnose.py scan --qubits 2 4 6 8 10 12 --layers 1 2 4 --out results/grad_scan.csv ;;
   5)  # RQ2 (needs stage 2): pooled with results/main.csv so quantum runs are reused.
+      [[ -f results/main.csv ]] || { echo "stage 5 is compared with stage 2's runs (results/main.csv): run stage 2 first"; exit 1; }
       sweep5
       "$PY" scripts/summarize.py results/main.csv results/rq2.csv --out results/rq2 ;;
   6)  sweep6
       "$PY" scripts/summarize.py results/lm_main.csv --out results/lm_main ;;
   7)  # needs stage 6; pooled so the quantum runs are reused
+      [[ -f results/lm_main.csv ]] || { echo "stage 7 is compared with stage 6's runs (results/lm_main.csv): run stage 6 first"; exit 1; }
       sweep7
       "$PY" scripts/summarize.py results/lm_main.csv results/lm_rq2.csv --out results/lm_rq2 ;;
   8)  RUNS=$(output_dir "$LM_CFG")

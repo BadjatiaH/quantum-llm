@@ -135,9 +135,12 @@ the trained weights to `output_dir`.
 ## Running the study
 
 `scripts/run_poc.sh <stage>` runs everything. Sweeps are resumable (`--resume`):
-interrupt and rerun the same stage to continue. A finished run whose recorded tuning trials
-are not the current grid's (the grid changed since, e.g. by the restarts of the smallest
-controls) is run again, so a CSV never mixes protocols; `--keep-stale` keeps such runs.
+interrupt and rerun the same stage to continue. A finished run is run again when its recorded
+tuning trials are not the current grid's (the grid changed since, e.g. by the restarts of the
+smallest controls) or its config is not the current one (each row stores a fingerprint, the
+`config` column, of every key but output paths, caching, batch sizes and the device), so a CSV
+never mixes protocols; `--keep-stale` keeps such runs. `summarize.py` warns when the CSVs
+it pools were run with different configs.
 
 | stage | what it does | needs | writes |
 |---|---|---|---|

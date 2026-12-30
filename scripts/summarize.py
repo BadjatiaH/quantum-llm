@@ -163,7 +163,7 @@ def _blank(v):
 
 
 def load(paths, metric=None):
-    rows, seen = [], {}
+    rows, seen, configs = [], {}, defaultdict(set)
     for path in paths:
         with open(path, newline="", encoding="utf-8") as f:
             part = list(csv.DictReader(f))
@@ -171,7 +171,14 @@ def load(paths, metric=None):
             if lab in seen:
                 print(f"note: `{lab}` is in both {seen[lab]} and {path}; using {path} where both have a seed")
             seen.setdefault(lab, path)
+        for r in part:
+            if not _blank(r.get("config")):  # the sweep's config fingerprint (older CSVs: none)
+                configs[r["config"]].add(path)
         rows += part
+    if len(configs) > 1:
+        print("warning: these rows were run with different configs (steps, data sizes, circuit, ...), so "
+              "comparing them mixes protocols: " +
+              "; ".join(f"config {c} in {', '.join(sorted(ps))}" for c, ps in sorted(configs.items())))
     lm = bool(rows) and not _blank(rows[0].get("sel_loss")) and _blank(rows[0].get("sel_acc"))
     if metric is None:
         metric = "sel_loss" if lm else ("sel_acc" if rows and not _blank(rows[0].get("sel_acc")) else "final_acc")

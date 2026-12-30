@@ -879,16 +879,23 @@ def test_resume_reruns_a_run_tuned_on_another_grid(tmp_path):
     timing = tmp_path / "timing.csv"
     timing.write_text("label,train_seconds\nmlp_matched_head,1\nlinear_head,1\n")
     text = run(cmd + ["--estimate", str(timing)])
-    assert "1 finished runs were tuned on another grid" in text and "1 runs to do, 2 trainings" in text
+    assert "1 finished runs were tuned on another grid or run with another config" in text
+    assert "1 runs to do, 2 trainings" in text
     assert "kept (--keep-stale)" in run(cmd + ["--keep-stale"])
     assert len(list(csv.DictReader(open(out)))) == 2
-    assert "1 finished runs were tuned on another grid than this sweep's" in run(cmd)
+    assert "1 finished runs were tuned on another grid or run with another config" in run(cmd)
     rows = {r["label"]: r for r in csv.DictReader(open(out))}
     assert len(rows) == 2 and rows["linear_head"] == first["linear_head"]  # its grid did not change
     assert "restart=" in rows["mlp_matched_head"]["hp"]
     trials = [t["hp"] for t in csv.DictReader(open(tmp_path / "main.trials.csv")) if t["label"] == "mlp_matched_head"]
     assert sorted(trials) == ["lr=0.001;restart=0", "lr=0.001;restart=1"]
     assert "another grid" not in run(cmd) and len(list(csv.DictReader(open(out)))) == 2  # nothing left to do
+    # a changed protocol key (steps) makes both runs stale; a changed output_dir does not
+    assert "another grid" not in run([a if a != "output_dir=null" else "output_dir=" + str(tmp_path / "r")
+                                      for a in cmd])
+    assert "2 finished runs were tuned on another grid or run with another config" in run(
+        [a if a != "steps=4" else "steps=3" for a in cmd])
+    assert len(list(csv.DictReader(open(out)))) == 2
 
 
 def test_figures_give_every_model_its_own_style_and_rank_gaps_by_effective_params(tmp_path):
@@ -1033,6 +1040,27 @@ def test_summarize_opponent_missing_at_some_n(tmp_path):
                              "mixer": 32, "sel_loss": v, "val_loss": v, "sel_train_loss": v - 0.1, "base_loss": 3.2})
     (row,) = _table(_summarize(tmp_path, rows), "Headline")
     assert "[`fourier_adapter_lm`]" in row.split("|")[2] and "[`bottleneck_adapter_lm`]" in row.split("|")[3]
+
+
+def test_summarize_warns_when_pooled_rows_were_run_with_different_configs(tmp_path):
+    import csv
+    import subprocess
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    paths = []
+    for name, fp in (("a.csv", "aaa"), ("b.csv", "bbb"), ("old.csv", "")):
+        rows = [{"label": lab, "n_train": 16, "seed": s, "trainable": 10, "quantum": 32 * (lab == "quantum_head"),
+                 "mixer": 32, "sel_acc": 0.6 + 0.01 * s, "val_acc": 0.6, "config": fp}
+                for lab in (f"quantum_head@n_layers={len(paths) + 1}", "linear_head") for s in range(3)]
+        paths.append(tmp_path / name)
+        with open(paths[-1], "w", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=list(rows[0]))
+            w.writeheader()
+            w.writerows(rows)
+    out = lambda ps: subprocess.run([sys.executable, "scripts/summarize.py", *map(str, ps), "--out",  # noqa: E731
+                                     str(tmp_path / "sum")], cwd=root, check=True, capture_output=True, text=True).stdout
+    text = out(paths)
+    assert "run with different configs" in text and "config aaa in" in text and "config bbb in" in text
+    assert "different configs" not in out([paths[0], paths[2]])  # rows without a fingerprint are no evidence
 
 
 def test_summarize_matches_surrogate_function_class(tmp_path):

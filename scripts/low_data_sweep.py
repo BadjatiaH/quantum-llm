@@ -182,7 +182,8 @@ FIELDS = ["label", "model", "circuit", "n_qubits", "n_layers", "degree", "angle_
           "trainable", "quantum", "quantum_effective", "mixer", "hp", "sel_acc", "val_acc", "sel_step", "final_acc",
           "best_acc", "sel_train_acc", "final_train_acc", "train_seconds", "tune_seconds", "wall_seconds",
           # LM adapters (mean token cross-entropy, nats; perplexity = exp)
-          "sel_loss", "val_loss", "sel_train_loss", "final_loss", "base_loss", "train_tokens"]
+          "sel_loss", "val_loss", "sel_train_loss", "final_loss", "base_loss", "train_tokens",
+          "config"]  # fingerprint of the protocol part of the config (see config_fingerprint)
 TRIAL_FIELDS = ["label", "n_train", "seed", "hp", "val_acc", "sel_acc", "final_acc", "val_loss", "sel_loss",
                 "final_loss"]
 
@@ -221,18 +222,37 @@ def expected_tags(spec, grid, model_grid):
     return tags
 
 
-def stale_runs(rows, trials, specs, sizes, seeds, grid, model_grid):
-    """Finished runs of this sweep whose recorded tuning trials are not the ones this grid
-    runs (the grid changed since): their scores come from another protocol. A run with no
-    recorded trials (untuned, or its *.trials.csv was not kept) gives no evidence and stays."""
+# config keys that do not change a run's result (where it is saved, how it is printed,
+# evaluation batching, device); every other key is part of the protocol
+NOT_PROTOCOL = {"model", "n_train", "seed", "run_name", "verbose", "output_dir", "cache_dir", "use_cache",
+                "token_cache_dir", "cache_embeddings", "encode_batch_size", "eval_batch_size", "torch_device",
+                "prompt", "max_new_tokens"}  # the last two: the sample printed after LM training
+
+
+def config_fingerprint(config):
+    """Short hash of the protocol part of the sweep's config (see NOT_PROTOCOL)."""
+    import hashlib
+    import json
+    proto = {k: v for k, v in config.items() if k not in NOT_PROTOCOL}
+    return hashlib.sha1(json.dumps(proto, sort_keys=True, default=str).encode()).hexdigest()[:12]
+
+
+def stale_runs(rows, trials, specs, sizes, seeds, grid, model_grid, fingerprint=None):
+    """Finished runs of this sweep that another protocol produced: their recorded tuning
+    trials are not the ones this grid runs, or their config fingerprint is not this config's.
+    A run with no recorded trials (untuned, or its *.trials.csv was not kept), or a row from
+    before fingerprints were written, gives no evidence on that count and stays."""
     recorded = {}
     for r in trials:
         recorded.setdefault((r["label"], int(r["n_train"]), int(r["seed"])), set()).add(r["hp"])
     stale = set()
     for r in rows:
         key = (r["label"], int(r["n_train"]), int(r["seed"]))
-        if key in recorded and key[0] in specs and key[1] in sizes and key[2] in seeds and \
-                recorded[key] != expected_tags(key[0], grid, model_grid):
+        if key[0] not in specs or key[1] not in sizes or key[2] not in seeds:
+            continue
+        if key in recorded and recorded[key] != expected_tags(key[0], grid, model_grid):
+            stale.add(key)
+        if fingerprint and r.get("config") and r["config"] != fingerprint:
             stale.add(key)
     return stale
 
@@ -383,6 +403,7 @@ def main():
     if (grid or model_grid) and not base.get("n_val"):
         raise SystemExit("--tune needs a validation split: set n_val in the config")
     trials_path = os.path.splitext(args.out)[0] + ".trials.csv"
+    fingerprint = config_fingerprint(base)
     if args.estimate:  # read-only: nothing is run or written
         done = set()
         if args.resume:
@@ -390,9 +411,10 @@ def main():
             done = {(r["label"], int(r["n_train"]), int(r["seed"])) for r in rows}
             if not args.keep_stale:
                 stale = stale_runs(rows, _read_rows(trials_path), set(args.models), set(args.n_train),
-                                   set(args.seeds), grid, model_grid)
+                                   set(args.seeds), grid, model_grid, fingerprint)
                 if stale:
-                    print(f"{args.out}: {len(stale)} finished runs were tuned on another grid; counted as to do")
+                    print(f"{args.out}: {len(stale)} finished runs were tuned on another grid or run with "
+                          "another config; counted as to do")
                 done -= stale
         todo = [(n, seed, spec) for n in args.n_train for seed in args.seeds for spec in args.models
                 if (spec, n, seed) not in done]
@@ -403,15 +425,14 @@ def main():
     done = {(r["label"], int(r["n_train"]), int(r["seed"])) for r in old_rows}
     trials_f, trials, old_trials = open_csv(trials_path, TRIAL_FIELDS, args.resume)
     stale = stale_runs(old_rows, old_trials, set(args.models), set(args.n_train), set(args.seeds),
-                       grid, model_grid) if args.resume else set()
+                       grid, model_grid, fingerprint) if args.resume else set()
     if stale:
         some = ", ".join(f"{l} n={n} seed={sd}" for l, n, sd in sorted(stale)[:3]) + (", ..." if len(stale) > 3 else "")
+        what = f"{len(stale)} finished runs were tuned on another grid or run with another config than this sweep's"
         if args.keep_stale:
-            print(f"warning: {args.out}: {len(stale)} finished runs were tuned on another grid than this "
-                  f"sweep's ({some}); kept (--keep-stale)")
-        else:  # their rows go; the run is done again with this grid
-            print(f"{args.out}: {len(stale)} finished runs were tuned on another grid than this sweep's "
-                  f"({some}); they are run again")
+            print(f"warning: {args.out}: {what} ({some}); kept (--keep-stale)")
+        else:  # their rows go; the run is done again with this protocol
+            print(f"{args.out}: {what} ({some}); they are run again")
             f.close()
             with open(args.out, "w", newline="", encoding="utf-8") as rf:
                 w = csv.DictWriter(rf, fieldnames=FIELDS, extrasaction="ignore")
@@ -449,7 +470,7 @@ def main():
                         res = run(cfg)
                         res["hp"] = f"C={res['selected']['C']}" if name in SKLEARN_MODELS and res["selected"] else ""
                     res["wall_seconds"] = round(time.time() - t_run, 2)
-                    row = make_row(spec, name, n, seed, res)
+                    row = make_row(spec, name, n, seed, res) | {"config": fingerprint}
                     writer.writerow(row)
                     f.flush()
                     score = (f"loss={row['sel_loss']:.4f} (base {row['base_loss']:.4f})" if res.get("task") == "lm"

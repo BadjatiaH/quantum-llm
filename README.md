@@ -135,7 +135,9 @@ the trained weights to `output_dir`.
 ## Running the study
 
 `scripts/run_poc.sh <stage>` runs everything. Sweeps are resumable (`--resume`):
-interrupt and rerun the same stage to continue.
+interrupt and rerun the same stage to continue. A finished run whose recorded tuning trials
+are not the current grid's (the grid changed since, e.g. by the restarts of the smallest
+controls) is run again, so a CSV never mixes protocols; `--keep-stale` keeps such runs.
 
 | stage | what it does | needs | writes |
 |---|---|---|---|

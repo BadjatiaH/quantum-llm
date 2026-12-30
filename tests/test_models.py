@@ -857,10 +857,38 @@ def test_resume_drops_trials_of_an_interrupted_run(tmp_path):
         w.writeheader()
         w.writerow(rows[0])
     text = subprocess.run(cmd, cwd=root, check=True, capture_output=True, text=True).stdout
-    assert "dropped 2 trials of interrupted runs" in text
+    assert "dropped 2 trials of runs that are run again" in text
     trials = list(csv.DictReader(open(tmp_path / "main.trials.csv")))
     assert sorted((t["seed"], t["hp"]) for t in trials) == sorted(
         (s, f"lr={lr}") for s in ("0", "1") for lr in ("0.001", "0.003"))
+
+
+def test_resume_reruns_a_run_tuned_on_another_grid(tmp_path):
+    """Adding restarts (or any grid change) must not leave old single-start rows in a resumed CSV."""
+    import csv
+    import subprocess
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    out = tmp_path / "main.csv"
+    cmd = [sys.executable, "scripts/low_data_sweep.py", "--config", "configs/smoke_test.yaml", "--resume",
+           "--set", "n_val=8", "steps=4", "output_dir=null", "--tune", "lr=0.001",
+           "--models", "mlp_matched_head", "linear_head", "--n-train", "16", "--seeds", "0", "--out", str(out)]
+    run = lambda c: subprocess.run(c, cwd=root, check=True, capture_output=True, text=True).stdout  # noqa: E731
+    run(cmd)
+    first = {r["label"]: r for r in csv.DictReader(open(out))}
+    cmd += ["--tune-model", "mlp_matched_head:restart=0,1"]
+    timing = tmp_path / "timing.csv"
+    timing.write_text("label,train_seconds\nmlp_matched_head,1\nlinear_head,1\n")
+    text = run(cmd + ["--estimate", str(timing)])
+    assert "1 finished runs were tuned on another grid" in text and "1 runs to do, 2 trainings" in text
+    assert "kept (--keep-stale)" in run(cmd + ["--keep-stale"])
+    assert len(list(csv.DictReader(open(out)))) == 2
+    assert "1 finished runs were tuned on another grid than this sweep's" in run(cmd)
+    rows = {r["label"]: r for r in csv.DictReader(open(out))}
+    assert len(rows) == 2 and rows["linear_head"] == first["linear_head"]  # its grid did not change
+    assert "restart=" in rows["mlp_matched_head"]["hp"]
+    trials = [t["hp"] for t in csv.DictReader(open(tmp_path / "main.trials.csv")) if t["label"] == "mlp_matched_head"]
+    assert sorted(trials) == ["lr=0.001;restart=0", "lr=0.001;restart=1"]
+    assert "another grid" not in run(cmd) and len(list(csv.DictReader(open(out)))) == 2  # nothing left to do
 
 
 def test_figures_give_every_model_its_own_style_and_rank_gaps_by_effective_params(tmp_path):

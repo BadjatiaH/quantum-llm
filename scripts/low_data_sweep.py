@@ -206,6 +206,44 @@ def n_trials(grid, has_mixer):
     return total
 
 
+def expected_tags(spec, grid, model_grid):
+    """The hp tags run_tuned records for ``spec`` under this grid (empty set: not tuned)."""
+    name, _ = parse_spec(spec)
+    g = grid_for(spec, grid, model_grid)
+    if not g or name in SKLEARN_MODELS:
+        return set()
+    keys, tags = list(g), set()
+    for combo in itertools.product(*(g[k] for k in keys)):
+        hp = dict(zip(keys, combo))
+        if not has_mixer(name):
+            hp.pop("mixer_lr", None)
+        tags.add(";".join(f"{k}={v}" for k, v in hp.items()))
+    return tags
+
+
+def stale_runs(rows, trials, specs, sizes, seeds, grid, model_grid):
+    """Finished runs of this sweep whose recorded tuning trials are not the ones this grid
+    runs (the grid changed since): their scores come from another protocol. A run with no
+    recorded trials (untuned, or its *.trials.csv was not kept) gives no evidence and stays."""
+    recorded = {}
+    for r in trials:
+        recorded.setdefault((r["label"], int(r["n_train"]), int(r["seed"])), set()).add(r["hp"])
+    stale = set()
+    for r in rows:
+        key = (r["label"], int(r["n_train"]), int(r["seed"]))
+        if key in recorded and key[0] in specs and key[1] in sizes and key[2] in seeds and \
+                recorded[key] != expected_tags(key[0], grid, model_grid):
+            stale.add(key)
+    return stale
+
+
+def _read_rows(path):
+    if not os.path.exists(path):
+        return []
+    with open(path, newline="", encoding="utf-8") as f:
+        return list(csv.DictReader(f))
+
+
 def has_mixer(name):
     """Whether a registry model has mixer weights (the mixer_lr axis then matters)."""
     if name in SKLEARN_MODELS:
@@ -303,7 +341,10 @@ def main():
     p.add_argument("--n-train", nargs="+", type=int, default=[16, 32, 64, 128, 256])
     p.add_argument("--seeds", nargs="+", type=int, default=[0, 1, 2, 3, 4])
     p.add_argument("--out", default="results/sweep.csv")
-    p.add_argument("--resume", action="store_true", help="skip rows already in --out")
+    p.add_argument("--resume", action="store_true",
+                   help="skip rows already in --out (a run tuned on another grid than this one is run again)")
+    p.add_argument("--keep-stale", action="store_true",
+                   help="with --resume, also keep runs whose recorded trials are not this grid's")
     p.add_argument("--tune", nargs="*", default=[], metavar="KEY=V1,V2",
                    help="hyperparameter grid, selected per run on the validation split")
     p.add_argument("--tune-model", nargs="*", default=[], metavar="MODEL:KEY=V1,V2",
@@ -341,11 +382,18 @@ def main():
         model_grid.setdefault(m, {}).update(parse_tune([kv]))
     if (grid or model_grid) and not base.get("n_val"):
         raise SystemExit("--tune needs a validation split: set n_val in the config")
+    trials_path = os.path.splitext(args.out)[0] + ".trials.csv"
     if args.estimate:  # read-only: nothing is run or written
         done = set()
-        if args.resume and os.path.exists(args.out):
-            with open(args.out, newline="", encoding="utf-8") as f:
-                done = {(r["label"], int(r["n_train"]), int(r["seed"])) for r in csv.DictReader(f)}
+        if args.resume:
+            rows = _read_rows(args.out)
+            done = {(r["label"], int(r["n_train"]), int(r["seed"])) for r in rows}
+            if not args.keep_stale:
+                stale = stale_runs(rows, _read_rows(trials_path), set(args.models), set(args.n_train),
+                                   set(args.seeds), grid, model_grid)
+                if stale:
+                    print(f"{args.out}: {len(stale)} finished runs were tuned on another grid; counted as to do")
+                done -= stale
         todo = [(n, seed, spec) for n in args.n_train for seed in args.seeds for spec in args.models
                 if (spec, n, seed) not in done]
         estimate(todo, grid, model_grid, args.estimate, args.out)
@@ -353,10 +401,27 @@ def main():
     os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
     f, writer, old_rows = open_csv(args.out, FIELDS, args.resume)
     done = {(r["label"], int(r["n_train"]), int(r["seed"])) for r in old_rows}
-    trials_path = os.path.splitext(args.out)[0] + ".trials.csv"
     trials_f, trials, old_trials = open_csv(trials_path, TRIAL_FIELDS, args.resume)
+    stale = stale_runs(old_rows, old_trials, set(args.models), set(args.n_train), set(args.seeds),
+                       grid, model_grid) if args.resume else set()
+    if stale:
+        some = ", ".join(f"{l} n={n} seed={sd}" for l, n, sd in sorted(stale)[:3]) + (", ..." if len(stale) > 3 else "")
+        if args.keep_stale:
+            print(f"warning: {args.out}: {len(stale)} finished runs were tuned on another grid than this "
+                  f"sweep's ({some}); kept (--keep-stale)")
+        else:  # their rows go; the run is done again with this grid
+            print(f"{args.out}: {len(stale)} finished runs were tuned on another grid than this sweep's "
+                  f"({some}); they are run again")
+            f.close()
+            with open(args.out, "w", newline="", encoding="utf-8") as rf:
+                w = csv.DictWriter(rf, fieldnames=FIELDS, extrasaction="ignore")
+                w.writeheader()
+                w.writerows(r for r in old_rows if (r["label"], int(r["n_train"]), int(r["seed"])) not in stale)
+            f = open(args.out, "a", newline="", encoding="utf-8")
+            writer = csv.DictWriter(f, fieldnames=FIELDS)
+            done -= stale
     unfinished = [r for r in old_trials if (r["label"], int(r["n_train"]), int(r["seed"])) not in done]
-    if unfinished:  # trials of a run that was interrupted: it is run again from its first trial
+    if unfinished:  # trials of an interrupted (or stale) run: it is run again from its first trial
         trials_f.close()
         with open(trials_path, "w", newline="", encoding="utf-8") as tf:
             w = csv.DictWriter(tf, fieldnames=TRIAL_FIELDS)
@@ -364,7 +429,7 @@ def main():
             w.writerows(r for r in old_trials if r not in unfinished)
         trials_f = open(trials_path, "a", newline="", encoding="utf-8")
         trials = csv.DictWriter(trials_f, fieldnames=TRIAL_FIELDS)
-        print(f"{trials_path}: dropped {len(unfinished)} trials of interrupted runs (they are run again)")
+        print(f"{trials_path}: dropped {len(unfinished)} trials of runs that are run again")
 
     with f:
         for n in args.n_train:

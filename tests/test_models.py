@@ -907,6 +907,9 @@ def test_tune_model_refuses_an_unknown_model(tmp_path):
                         "--models", "quantum_head", "--out", str(tmp_path / "s.csv"), "--estimate", str(timing)],
                        cwd=root, capture_output=True, text=True)
     assert r.returncode != 0 and "unknown model 'fourier_cpp_head'" in r.stderr
+    cmd = [a if a != "fourier_cpp_head:restart=0,1" else "logreg_sk:sk_C=1" for a in r.args]
+    r = subprocess.run(cmd, cwd=root, capture_output=True, text=True)
+    assert r.returncode != 0 and "does not tune scikit-learn" in r.stderr
 
 
 def test_sweep_estimate_counts_trials_and_skips_finished_rows(tmp_path):

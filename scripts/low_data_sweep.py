@@ -332,8 +332,12 @@ def main():
     model_grid = {}
     for item in args.tune_model:
         m, _, kv = item.partition(":")
-        if parse_spec(m)[0] not in MODEL_REGISTRY:  # a typo would silently tune nothing
-            raise SystemExit(f"--tune-model {item}: unknown model '{parse_spec(m)[0]}'")
+        name = parse_spec(m)[0]
+        if name in SKLEARN_MODELS:
+            raise SystemExit(f"--tune-model {item}: the sweep does not tune scikit-learn baselines; "
+                             "they choose C on validation themselves (sk_C_grid)")
+        if name not in MODEL_REGISTRY:  # a typo would silently tune nothing
+            raise SystemExit(f"--tune-model {item}: unknown model '{name}'")
         model_grid.setdefault(m, {}).update(parse_tune([kv]))
     if (grid or model_grid) and not base.get("n_val"):
         raise SystemExit("--tune needs a validation split: set n_val in the config")

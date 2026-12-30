@@ -350,19 +350,30 @@ def scan(args):
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
-    fig, ax = plt.subplots(figsize=(7, 4.5))
-    for c in args.circuits:
-        for L in args.layers:
-            pts = [(r["n_qubits"], r["grad_var"]) for r in rows if r["circuit"] == c and r["n_layers"] == L]
-            if pts:
-                ax.plot(*zip(*pts), "o-", label=f"{c} L={L}")
-    ax.set_yscale("log")
-    ax.set_xlabel("qubits")
-    ax.set_ylabel("mean Var[∂C/∂θ]")
-    ax.grid(alpha=0.3)
-    ax.legend(fontsize=7)
-    fig.tight_layout()
-    fig.savefig(os.path.splitext(args.out)[0] + ".png", dpi=150)
+    from summarize import AXIS, GRID, INK, INK2, SLOTS  # the summary figures' palette
+    # hue = circuit, line style and marker = depth (ordinal): circuits x depths never repeat a style
+    depth_style = [("-", "o"), ((0, (5, 3)), "s"), ((0, (1.5, 2)), "^"), ((0, (6, 2, 1.5, 2)), "D")]
+    rc = {"axes.edgecolor": AXIS, "axes.labelcolor": INK2, "xtick.color": INK2, "ytick.color": INK2,
+          "text.color": INK, "legend.frameon": False, "font.size": 9}
+    with plt.rc_context(rc):
+        fig, ax = plt.subplots(figsize=(7, 4.5))
+        for i, c in enumerate(args.circuits):
+            for j, L in enumerate(args.layers):
+                pts = [(r["n_qubits"], r["grad_var"]) for r in rows if r["circuit"] == c and r["n_layers"] == L]
+                ls, marker = depth_style[j % len(depth_style)]
+                if pts:
+                    ax.plot(*zip(*pts), color=SLOTS[i % len(SLOTS)], ls=ls, marker=marker, lw=1.5, ms=5,
+                            mec="white", mew=0.8, label=f"{c}, {L} layer{'s' * (L != 1)}")
+        ax.set_yscale("log")
+        ax.set_xticks(sorted({r["n_qubits"] for r in rows}))
+        ax.set_xlabel("qubits")
+        ax.set_ylabel("mean Var[∂C/∂θ] over effective parameters")
+        ax.grid(color=GRID, lw=0.6)
+        ax.set_axisbelow(True)
+        ax.spines[["top", "right"]].set_visible(False)
+        ax.legend(fontsize=8, loc="upper left", bbox_to_anchor=(1.01, 1), handlelength=2.6)
+        fig.savefig(os.path.splitext(args.out)[0] + ".png", dpi=150, bbox_inches="tight")
+        plt.close(fig)
     print(f"wrote {args.out}")
 
 

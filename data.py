@@ -27,16 +27,6 @@ def balanced_subsample(labels, n_total, seed):
     return idx
 
 
-def disjoint_val(labels, train_idx, n_val, seed):
-    """Class-balanced validation indices drawn from the training split, disjoint
-    from the training subset. Used for model/LR selection so the reported eval
-    split is never looked at during selection."""
-    taken = set(train_idx)
-    rest = [i for i in range(len(labels)) if i not in taken]
-    sub = balanced_subsample([labels[i] for i in rest], n_val, seed + 100_003)
-    return [rest[j] for j in sub]
-
-
 def train_val_indices(labels, n_train, n_val, seed):
     """(train indices, validation indices or None), disjoint.
 

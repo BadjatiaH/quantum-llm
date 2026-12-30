@@ -286,12 +286,13 @@ def test_fast_torch_sim_plans_around_gates_it_has_no_formula_for(combined):
 
 
 def test_disjoint_val_split():
-    from data import balanced_subsample, disjoint_val
+    """Validation indices come from the train split, class-balanced and disjoint from the
+    training subset, so model / LR selection never looks at the reported eval split."""
+    from data import train_val_indices
     labels = [i % 2 for i in range(500)]
-    tr = balanced_subsample(labels, 64, seed=3)
-    va = disjoint_val(labels, tr, 40, seed=3)
-    assert len(va) == 40 and not set(tr) & set(va)
-    assert sum(labels[i] for i in va) == 20
+    tr, va = train_val_indices(labels, 64, 40, seed=3)
+    assert len(tr) == 64 and len(va) == 40 and not set(tr) & set(va)
+    assert sum(labels[i] for i in va) == 20 and sum(labels[i] for i in tr) == 32
 
 
 def test_mixer_lr_applies_to_every_mixer():

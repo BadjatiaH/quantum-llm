@@ -225,11 +225,21 @@ MIXERS = {
 }
 
 
-def build_mixer(config):
+def build_mixer(config, isolated=False):
+    """The mixer named by ``config['mixer']``. ``isolated``: initialise it from a fork of the
+    global RNG, so the layers built after it start from the same weights whichever mixer
+    it is (each mixer draws a different amount of randomness): models compared at a seed
+    then differ, at initialisation too, only in the mixer."""
     kind = config.get("mixer", "quantum")
     if kind not in MIXERS:
         raise ValueError(f"Unknown mixer '{kind}'. Available: {list(MIXERS)}")
-    return MIXERS[kind](config)
+    if not isolated:
+        return MIXERS[kind](config)
+    with torch.random.fork_rng(devices=[]):
+        # a stream of its own: the fork starts where the next layer will, and drawing from
+        # that same state would make the mixer's and that layer's initial values related
+        torch.manual_seed(int(torch.randint(0, 2 ** 62, (1,))))
+        return MIXERS[kind](config)
 
 
 def mixer_penalty(mixer, config):
@@ -319,7 +329,7 @@ class QuantumBottleneck(nn.Module):
         self.n_qubits = config.get("n_qubits", 8)
         mid = max(d_model // 4, self.n_qubits)
         self.compress = Compressor(d_model, self.n_qubits, config.get("angle_norm", "layer"))
-        self.mixer = build_mixer(config)
+        self.mixer = build_mixer(config, isolated=True)  # expand: same init for every mixer
         self.expand = nn.Sequential(nn.Linear(self.n_qubits, mid), nn.GELU(), nn.Linear(mid, d_model))
         self.gate = nn.Parameter(torch.full((d_model,), float(config.get("gate_init", 0.0))))
         self.fallback_on_error = config.get("fallback_on_error", False)

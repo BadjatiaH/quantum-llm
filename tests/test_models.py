@@ -310,6 +310,26 @@ def test_every_model_sees_the_same_batch_order():
     assert seen["linear_head"] == seen["quantum_head"] == seen["fourier_head"]
 
 
+def test_models_compared_at_a_seed_differ_only_in_the_mixer_at_init():
+    from utils import set_seed
+    heads, adapters = {}, {}
+    for name in ("quantum_head", "fourier_head", "mlp_head", "compress_only_head"):
+        set_seed(0)
+        heads[name] = get_model({"model": name, "random_backbone": ENC, "n_qubits": 4})
+    for name in ("quantum_adapter_lm", "fourier_adapter_lm", "mlp_adapter_lm"):
+        set_seed(0)
+        adapters[name] = get_model({"model": name, "random_backbone": DEC, "n_qubits": 4, "adapter_layers": 2})
+    ref = heads.pop("quantum_head")
+    for m in heads.values():
+        assert all(torch.equal(a, b) for a, b in zip(m.compress.state_dict().values(), ref.compress.state_dict().values()))
+        assert torch.equal(m.fc.weight, ref.fc.weight) and torch.equal(m.fc.bias, ref.fc.bias)
+    ref = adapters.pop("quantum_adapter_lm")
+    for m in adapters.values():
+        for a, b in zip(m.adapters, ref.adapters):
+            assert all(torch.equal(x, y) for x, y in zip(a.expand.state_dict().values(), b.expand.state_dict().values()))
+            assert all(torch.equal(x, y) for x, y in zip(a.compress.state_dict().values(), b.compress.state_dict().values()))
+
+
 def test_disjoint_val_split():
     """Validation indices come from the train split, class-balanced and disjoint from the
     training subset, so model / LR selection never looks at the reported eval split."""

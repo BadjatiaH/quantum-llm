@@ -76,7 +76,9 @@ text ─► frozen LLM ─► h ─► compress ─► angles ─► MIXER ─�
 ```
 
 Every compared model shares the frozen LLM, the compressor and the output layer;
-**only the mixer changes**. That is what lets a comparison isolate the circuit.
+**only the mixer changes**. At a seed they also start from the same compressor and
+output-layer weights, and train on the same batches in the same order. That is what lets
+a comparison isolate the circuit.
 
 The compressor ends with a LayerNorm over the 8 pre-angles (`angle_norm: layer`, the
 default). It keeps them in tanh's working range, but it also fixes their mean and variance,
@@ -204,8 +206,9 @@ The scripts behind the stages can be used directly:
   reports. Checkpoints are chosen on validation (early stopping; ties in accuracy go to
   the lower validation loss), and the reported score is the test score at that
   checkpoint (`sel_acc` / `sel_loss`).
-- **Paired seeds.** A seed fixes the training subset, so every model sees the same data
-  at a given (size, seed); comparisons are per-seed differences. Subsets are nested
+- **Paired seeds.** A seed fixes the training subset and the order of its batches, so
+  every model sees the same data in the same order at a given (size, seed); comparisons
+  are per-seed differences. Subsets are nested
   across sizes: for a seed, the 16 examples are part of the 32, which are part of the 64.
   The validation set is drawn first, so for a seed it is the same at every size: along a
   learning curve only the training data changes.

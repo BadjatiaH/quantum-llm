@@ -255,17 +255,34 @@ def mixer_penalty(mixer, config):
 # Compression / expansion around a mixer
 # ---------------------------------------------------------------------------
 class Compressor(nn.Module):
-    """Staged compression D -> D//4 -> n_qubits, then angle scaling."""
+    """Staged compression D -> D//4 -> n_qubits, then angle scaling.
 
-    def __init__(self, d_model, n_qubits):
+    ``angle_norm``: "layer" (default) puts a LayerNorm over the n pre-angles, which keeps
+    them in tanh's working range but fixes their mean and variance, so the angle vector has
+    n - 2 degrees of freedom (6 of 8; at 2 qubits each angle is only a sign, at 1 a constant).
+    "none" passes the linear output to tanh directly (all n). Every compressed head, quantum
+    or classical, shares the compressor, so comparisons are fair either way.
+    """
+
+    def __init__(self, d_model, n_qubits, angle_norm="layer"):
         super().__init__()
         mid = max(d_model // 4, n_qubits)
+        if angle_norm == "layer":
+            if n_qubits <= 2:
+                warnings.warn(f"angle_norm=layer with n_qubits={n_qubits}: a LayerNorm over "
+                              f"{n_qubits} value(s) leaves {'no input information' if n_qubits == 1 else 'only the sign of each angle'}; "
+                              f"set angle_norm: none", stacklevel=3)
+            norm = nn.LayerNorm(n_qubits)
+        elif angle_norm == "none":
+            norm = nn.Identity()
+        else:
+            raise ValueError(f"unknown angle_norm '{angle_norm}' (layer | none)")
         self.net = nn.Sequential(
             nn.LayerNorm(d_model),
             nn.Linear(d_model, mid),
             nn.GELU(),
             nn.Linear(mid, n_qubits),
-            nn.LayerNorm(n_qubits),
+            norm,
         )
 
     def forward(self, x):
@@ -304,7 +321,7 @@ class QuantumBottleneck(nn.Module):
         super().__init__()
         self.n_qubits = config.get("n_qubits", 8)
         mid = max(d_model // 4, self.n_qubits)
-        self.compress = Compressor(d_model, self.n_qubits)
+        self.compress = Compressor(d_model, self.n_qubits, config.get("angle_norm", "layer"))
         self.mixer = build_mixer(config)
         self.expand = nn.Sequential(nn.Linear(self.n_qubits, mid), nn.GELU(), nn.Linear(mid, d_model))
         self.gate = nn.Parameter(torch.full((d_model,), float(config.get("gate_init", 0.0))))

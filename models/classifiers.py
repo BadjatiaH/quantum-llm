@@ -79,7 +79,7 @@ class CompressedHeadClassifier(_FrozenEncoderClassifier):
         super().__init__(n_classes, config or {})
         n_qubits = self.config.get("n_qubits", 8)
         self.dropout = nn.Dropout(self.config.get("dropout", 0.1))
-        self.compress = Compressor(self.d_model, n_qubits)
+        self.compress = Compressor(self.d_model, n_qubits, self.config.get("angle_norm", "layer"))
         self.mixer = build_mixer(self.config)
         self.fc = nn.Linear(n_qubits, n_classes)
 

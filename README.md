@@ -71,6 +71,14 @@ text ─► frozen LLM ─► h ─► compress ─► angles ─► MIXER ─�
 Every compared model shares the frozen LLM, the compressor and the output layer;
 **only the mixer changes**. That is what lets a comparison isolate the circuit.
 
+The compressor ends with a LayerNorm over the 8 pre-angles (`angle_norm: layer`, the
+default). It keeps them in tanh's working range, but it also fixes their mean and variance,
+so the angles have 6 free directions, not 8 (4 qubits: 2; 2 qubits: only signs; 1 qubit:
+none, with a warning). The circuit and its surrogates see the same angles, so RQ1 and RQ2
+are unaffected. A comparison across widths is not: 4 qubits keep 2 of 4 directions, 8 keep
+6 of 8. Stage 3 therefore also runs `angle_norm=none` (no LayerNorm) for the circuit and
+its surrogate, to show whether the constraint matters.
+
 | | classification arm | generative arm |
 |---|---|---|
 | frozen backbone | `all-MiniLM-L6-v2` (22 M, encoder) | `SmolLM2-135M` (decoder) |
@@ -124,7 +132,7 @@ interrupt and rerun the same stage to continue.
 | 0 | one run of each model at the largest size, then prints how long stages 2, 3, 5, 6 and 7 will take on this machine | – | `results/timing*.csv` |
 | 1 | pilot: 1 seed, 2 sizes, no tuning; checks the whole pipeline | – | `results/pilot.md` |
 | 2 | **RQ1**: every model × 6 sizes × 10 seeds, tuned | – | `results/main.md`, `.png` |
-| 3 | mechanism: depth, circuit type, entanglement, width, init (reported with stage 2's models once stage 2 has run) | – | `results/mechanism.md` |
+| 3 | mechanism: depth, circuit type, entanglement, width, init, angle normalisation (reported with stage 2's models once stage 2 has run) | – | `results/mechanism.md` |
 | 4 | diagnostics on stage-2 runs + trainability scan | 2 | `results/diagnostics.json`, `results/grad_scan.*` |
 | 5 | **RQ2**: regularised / parameter-matched surrogates | 2 | `results/rq2.md`, `results/rq2_gengap.png` |
 | 6 | **LM-RQ1**: adapters in SmolLM2, 4 sizes × 5 seeds | – | `results/lm_main.md` |
@@ -352,6 +360,7 @@ protocol; `smoke_*.yaml` run offline.
 | `n_train` | training examples (classification) or 128-token blocks (LM), class-balanced / random per `seed`; `null` = all (minus the validation set) |
 | `n_val`, `n_eval`, `max_eval_blocks` | validation size (selection) and test size (`null` = full split) |
 | `circuit`, `n_qubits`, `n_layers`, `entangle` | circuit choice |
+| `angle_norm` | `layer` (default): LayerNorm over the pre-angles (n − 2 free directions); `none`: all n (see [How the model works](#how-the-model-works)) |
 | `device`, `shots`, `diff_method` | simulator / hardware |
 | `quantum_init_scale` | std of the initial circuit weights |
 | `steps`, `eval_every`, `batch_size` | training budget (classification single runs also accept `epochs`) |

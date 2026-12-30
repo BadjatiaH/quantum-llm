@@ -88,8 +88,10 @@ def load(paths, metric=None):
         if not _blank(r.get("base_loss")):
             base[int(r["n_train"])].append(float(r["base_loss"]))
         plist[r["label"]].append((int(r["trainable"]), int(r["quantum"]), int(r.get("mixer") or 0)))
-        # function class of a compressed head: (qubits, Fourier degree per input), "" if unknown
-        fclass[r["label"]].append((r.get("n_qubits") or "", r.get("degree") or ""))
+        # function class of a compressed head: (qubits, Fourier degree per input, angle_norm),
+        # "" if unknown; CSVs from before angle_norm existed only had the LayerNorm
+        nq = r.get("n_qubits") or ""
+        fclass[r["label"]].append((nq, r.get("degree") or "", r.get("angle_norm") or ("layer" if nq else "")))
     # median over rows: tuned ranks/layers can change the count from run to run
     params = {l: tuple(int(np.median([p[i] for p in ps])) for i in range(3)) for l, ps in plist.items()}
     labels = list(dict.fromkeys(r["label"] for r in rows if r["label"] in plist))
@@ -101,9 +103,10 @@ def load(paths, metric=None):
 
 
 def same_function_class(a, b, fclass):
-    """True unless the two models are known to differ in qubits or Fourier degree."""
-    (qa, da), (qb, db) = fclass.get(a, ("", "")), fclass.get(b, ("", ""))
-    return not ((qa and qb and qa != qb) or (da and db and da != db))
+    """True unless the two models are known to differ in qubits, Fourier degree or angle
+    normalisation (which decides the inputs the functions are compared on)."""
+    fa, fb = fclass.get(a, ("", "", "")), fclass.get(b, ("", "", ""))
+    return not any(x and y and x != y for x, y in zip(fa, fb))
 
 
 def holm(pvals):
@@ -222,7 +225,7 @@ def main():
 
     def best_of(cands, match=False):
         """opponent(q, n): the best of ``cands`` at n; with ``match``, only those with
-        the same function class as q (same qubits and Fourier degree)."""
+        the same function class as q (same qubits, Fourier degree and angle_norm)."""
         cands = [c for c in cands if c in classical]
 
         def opponent(q, n):
@@ -241,8 +244,8 @@ def main():
     surrogates = [l for l in classical if kind(l) == "fourier_head"]
     reg_family = [l for l in classical if kind(l) in
                   ("fourier_l2_head", "fourier_spectral_head", "fourier_lowrank_head", "fourier_cp_head")]
-    matched = ("Opponents are matched to each quantum model's function class (same number of qubits and "
-               "Fourier degree per input); – means no such opponent is in these CSVs.")
+    matched = ("Opponents are matched to each quantum model's function class (same number of qubits, "
+               "Fourier degree per input and angle_norm); – means no such opponent is in these CSVs.")
     lines += family_table(
         "Headline: quantum − best classical",
         f"Best classical model in brackets, {sel_note}. p_holm = Holm-corrected over this table.",

@@ -75,6 +75,7 @@ sweep3() { "$PY" scripts/low_data_sweep.py --config $CFG --resume --tune $TUNE \
                       "quantum_head@circuit=reupload_circuit" "quantum_head@circuit=reupload_circuit,entangle=false" \
                       "quantum_head@n_qubits=4" "fourier_head@n_qubits=4" "mlp_matched_head@n_qubits=4" \
                       "quantum_head@quantum_init_scale=1.0" \
+                      "quantum_head@angle_norm=none" "fourier_head@angle_norm=none" \
              --n-train 32 128 --seeds $SEEDS --out results/mechanism.csv "$@"; }
 # quantum_head@n_layers=4 doubles the circuit's parameters: a Caro-style check of
 # whether the quantum generalisation gap grows with parameter count.

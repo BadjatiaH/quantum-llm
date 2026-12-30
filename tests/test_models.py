@@ -537,7 +537,7 @@ def test_non_backprop_paths_train_through_trainable_inputs(cfg):
 
 def test_quantum_head_trains_with_finite_shots():
     model = get_model({"model": "quantum_head", "random_backbone": ENC, "n_qubits": 2, "n_layers": 1,
-                       "circuit": "qbnet_circuit", "device": "default.qubit", "shots": 200})
+                       "circuit": "qbnet_circuit", "device": "default.qubit", "shots": 200, "angle_norm": "none"})
     feats = torch.randn(3, 32)
     loss = torch.nn.functional.cross_entropy(model.head(feats), torch.tensor([0, 1, 0]))
     loss.backward()
@@ -788,14 +788,42 @@ def test_summarize_matches_surrogate_function_class(tmp_path):
     for s in range(3):
         for lab, nq, deg, q, acc in (("quantum_head", 8, 1, 32, 0.70), ("quantum_head@n_qubits=4", 4, 1, 16, 0.65),
                                      ("quantum_head@circuit=reupload_circuit", 8, 2, 48, 0.66),
-                                     ("fourier_head", 8, 1, 0, 0.60), ("fourier_head@n_qubits=4", 4, 1, 0, 0.68)):
-            rows.append({"label": lab, "n_train": 32, "seed": s, "trainable": 100, "quantum": q, "mixer": 50,
-                         "n_qubits": nq, "degree": deg, "sel_acc": acc + 0.01 * s, "val_acc": acc,
-                         "sel_train_acc": 0.9})
+                                     ("quantum_head@angle_norm=none", 8, 1, 32, 0.66),
+                                     ("fourier_head", 8, 1, 0, 0.60), ("fourier_head@n_qubits=4", 4, 1, 0, 0.68),
+                                     ("fourier_head@angle_norm=none", 8, 1, 0, 0.69)):
+            row = {"label": lab, "n_train": 32, "seed": s, "trainable": 100, "quantum": q, "mixer": 50,
+                   "n_qubits": nq, "degree": deg, "sel_acc": acc + 0.01 * s, "val_acc": acc, "sel_train_acc": 0.9}
+            if "angle_norm=none" in lab:   # the other rows have no angle_norm, like a CSV from before it existed
+                row["angle_norm"] = "none"
+            rows.append(row)
     rq1 = dict(r.split(" | ", 1) for r in _table(_summarize(tmp_path, rows), "RQ1"))
-    assert "[`fourier_head`]" in rq1["| `quantum_head`"]                       # not the 4-qubit one, though it scores higher
+    assert "[`fourier_head`]" in rq1["| `quantum_head`"]   # not the 4-qubit or un-normalised one, though they score higher
     assert "[`fourier_head@n_qubits=4`]" in rq1["| `quantum_head@n_qubits=4`"]
+    assert "[`fourier_head@angle_norm=none`]" in rq1["| `quantum_head@angle_norm=none`"]
     assert rq1["| `quantum_head@circuit=reupload_circuit`"].startswith("–")     # degree 2: no surrogate in the CSV
+
+
+def test_angle_norm_none_keeps_every_angle_informative():
+    """A LayerNorm over the n pre-angles fixes their mean and variance: at 1 qubit the angle is
+    constant, at 2 only signs are left. angle_norm=none passes them on unconstrained."""
+    import warnings
+    from models.quantum_layers import Compressor
+    torch.manual_seed(0)
+    x = torch.randn(64, 32)
+    with pytest.warns(UserWarning, match="angle_norm=layer with n_qubits=1"):
+        assert Compressor(32, 1)(x).abs().max() == 0                          # no input information
+    with pytest.warns(UserWarning, match="only the sign"):
+        two = Compressor(32, 2)(x)                  # +-tanh(1)*pi, softened only where the two are close
+        assert torch.allclose(two[:, 0], -two[:, 1]) and (two.abs() > 2.3).float().mean() > 0.9
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        a = Compressor(32, 2, "none")(x)
+        assert torch.unique(a.round(decimals=3)).numel() > 100
+        layer8 = Compressor(32, 8)(x)                                         # mean 0, variance 1 before tanh
+        assert torch.allclose(torch.atanh(layer8 / torch.pi).mean(-1), torch.zeros(64), atol=1e-4)
+    for name in ("quantum_head", "fourier_head"):
+        m = get_model({"model": name, "random_backbone": ENC, "n_qubits": 2, "angle_norm": "none"})
+        m.head(torch.randn(3, 32)).sum().backward()
 
 
 def test_resume_migrates_an_older_csv_header(tmp_path):

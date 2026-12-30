@@ -132,27 +132,29 @@ def run_tuned(cfg, grid, trials_writer, label, keep_trial_weights=False):
 
 
 def function_class(cfg, quantum):
-    """(n_qubits, Fourier degree per input) of a compressed head, "" where it does not apply.
-    summarize.py matches every quantum model with Fourier surrogates of the same class."""
+    """(n_qubits, Fourier degree per input, angle_norm) of a compressed head, "" where it does
+    not apply. summarize.py matches every quantum model with Fourier surrogates of the same
+    class: the same basis, on the same inputs (angle_norm decides which angles can occur)."""
     compressed = cfg.get("mixer") is not None and cfg.get("adapter_type") != "bottleneck"
     if not compressed:
-        return "", ""
+        return "", "", ""
     degree = ""
     if quantum:
         degree = max_frequency(cfg)
     elif cfg.get("mixer") == "fourier":
         degree = cfg.get("fourier_degree") or max_frequency(cfg)
-    return cfg.get("n_qubits", 8), degree
+    return cfg.get("n_qubits", 8), degree, cfg.get("angle_norm", "layer")
 
 
 def make_row(spec, name, n, seed, res):
     cfg = res["config"]  # includes registry defaults
     sel = res["selected"] or {}
     quantum = res["params"]["quantum"] > 0
-    n_qubits, degree = function_class(cfg, quantum)
+    n_qubits, degree, angle_norm = function_class(cfg, quantum)
     row = {"label": spec, "model": name,
            "circuit": cfg.get("circuit", "qufex_circuit") if quantum else "",
            "n_qubits": n_qubits, "n_layers": cfg.get("n_layers") if n_qubits != "" else "", "degree": degree,
+           "angle_norm": angle_norm,
            "entangle": cfg.get("entangle", True) if quantum else "",
            "n_train": n, "seed": seed,
            "trainable": res["params"]["trainable"], "quantum": res["params"]["quantum"],
@@ -173,7 +175,7 @@ def make_row(spec, name, n, seed, res):
     return row
 
 
-FIELDS = ["label", "model", "circuit", "n_qubits", "n_layers", "degree", "entangle", "n_train", "seed",
+FIELDS = ["label", "model", "circuit", "n_qubits", "n_layers", "degree", "angle_norm", "entangle", "n_train", "seed",
           "trainable", "quantum", "mixer", "hp", "sel_acc", "val_acc", "sel_step", "final_acc",
           "best_acc", "sel_train_acc", "final_train_acc", "train_seconds", "tune_seconds",
           # LM adapters (mean token cross-entropy, nats; perplexity = exp)

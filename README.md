@@ -95,7 +95,7 @@ its surrogate, to show whether the constraint matters.
 | where the circuit sits | head on the mean-pooled sentence embedding | residual adapter after the last block, via a forward hook (any HF architecture) |
 | circuit runs | once per sentence | once per token (B·T per step) |
 | output layer | Linear(8 → classes) | expand 8 → D/4 → D, gate · (…) + hidden state |
-| task / data | SST-2 sentiment, 16–1024 labelled sentences | WikiText-2 language modelling, 8–512 blocks of 128 tokens |
+| task / data | SST-2 sentiment, 16–1024 labelled training examples (mostly phrases; see Limitations) | WikiText-2 language modelling, 8–512 blocks of 128 tokens |
 | score | accuracy | held-out loss (nats/token; perplexity = e^loss) |
 | script | `train_classifier.py` | `train_lm.py` |
 | closest prior work | IonQ, arXiv:2504.08732 | HyQuT, arXiv:2511.10653 |
@@ -220,7 +220,7 @@ The scripts behind the stages can be used directly:
   (`restart=0,1,2`), picked on validation like any hyperparameter; in the offline check,
   validation picked one that trained for each of the 11 failures. This favours the
   controls; the LM arm's controls trained from every initialisation and get none.
-- **Selection never sees the test split.** Classification: 200 validation sentences
+- **Selection never sees the test split.** Classification: 200 validation examples
   from SST-2 *train*, disjoint from the training subset; SST-2 *validation* (872,
   fixed across seeds) is the test set. LM: WikiText validation selects, WikiText test
   reports. Checkpoints are chosen on validation (early stopping; ties in accuracy go to

@@ -285,6 +285,31 @@ def test_fast_torch_sim_plans_around_gates_it_has_no_formula_for(combined):
         assert torch.allclose(a, b, atol=1e-10)
 
 
+def test_every_model_sees_the_same_batch_order():
+    """Paired comparisons: at a (size, seed) the batch order must not depend on how much
+    randomness the model's initialisation used."""
+    import train_classifier
+    from utils import load_config
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    seen = {}
+    real = torch.utils.data.DataLoader
+
+    def spy(ds, *a, **k):
+        loader = real(ds, *a, **k)
+        if k.get("shuffle"):
+            seen.setdefault(name, [batch[-1].tolist() for batch in loader])
+        return loader
+    train_classifier.DataLoader = spy
+    try:
+        for name in ("linear_head", "quantum_head", "fourier_head"):
+            cfg = load_config(os.path.join(root, "configs/smoke_test.yaml"),
+                              ["epochs=1", "verbose=false", f"model={name}"])
+            train_classifier.run(cfg)
+    finally:
+        train_classifier.DataLoader = real
+    assert seen["linear_head"] == seen["quantum_head"] == seen["fourier_head"]
+
+
 def test_disjoint_val_split():
     """Validation indices come from the train split, class-balanced and disjoint from the
     training subset, so model / LR selection never looks at the reported eval split."""

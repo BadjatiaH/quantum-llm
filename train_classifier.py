@@ -163,7 +163,10 @@ def run(config):
         fn = model
 
     bs = config.get("batch_size", 16)
-    train_loader = DataLoader(ds["train"], batch_size=bs, shuffle=True)
+    # its own generator: every model at a (size, seed) sees the same batches in the same order
+    # (the global RNG is also used by model init, by different amounts per model)
+    order = torch.Generator().manual_seed(config.get("seed", 0))
+    train_loader = DataLoader(ds["train"], batch_size=bs, shuffle=True, generator=order)
     ebs = config.get("eval_batch_size", 256)
     loaders = {k: DataLoader(ds[k], batch_size=ebs) for k in splits}
 

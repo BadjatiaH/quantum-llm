@@ -54,7 +54,9 @@ def run(config):
 
     blocks = load_lm_blocks(config, tokenizer)
     bs, ebs = config.get("batch_size", 4), config.get("eval_batch_size", 8)
-    train_loader = DataLoader(TensorDataset(blocks["train"]), batch_size=bs, shuffle=True)
+    # its own generator: every adapter at a (size, seed) sees the same batches in the same order
+    order = torch.Generator().manual_seed(config.get("seed", 0))
+    train_loader = DataLoader(TensorDataset(blocks["train"]), batch_size=bs, shuffle=True, generator=order)
     # train loss is measured on (a fixed subset of) the training blocks, for the generalisation gap
     n_tr = min(len(blocks["train"]), config.get("max_train_eval_blocks", 64))
     loaders = {"train": DataLoader(TensorDataset(blocks["train"][:n_tr]), batch_size=ebs),

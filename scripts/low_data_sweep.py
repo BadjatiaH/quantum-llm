@@ -379,9 +379,10 @@ def main():
     p.add_argument("--seeds", nargs="+", type=int, default=[0, 1, 2, 3, 4])
     p.add_argument("--out", default="results/sweep.csv")
     p.add_argument("--resume", action="store_true",
-                   help="skip rows already in --out (a run tuned on another grid than this one is run again)")
+                   help="skip rows already in --out (a run tuned on another grid, or run with another "
+                        "config, than this sweep's is run again)")
     p.add_argument("--keep-stale", action="store_true",
-                   help="with --resume, also keep runs whose recorded trials are not this grid's")
+                   help="with --resume, also keep runs tuned on another grid or run with another config")
     p.add_argument("--tune", nargs="*", default=[], metavar="KEY=V1,V2",
                    help="hyperparameter grid, selected per run on the validation split")
     p.add_argument("--tune-model", nargs="*", default=[], metavar="MODEL:KEY=V1,V2",

@@ -15,7 +15,7 @@ def _stream(*key):
 def _chunked(n, key, make_chunk, size=64):
     """``n`` rows made in chunks of ``size``, chunk c from stream (*key, c): the first k rows
     are the same for every n >= k, so sets drawn this way are nested across sizes."""
-    chunks = [make_chunk(size, _stream(*key, c)) for c in range(-(-n // size))]
+    chunks = [make_chunk(size, _stream(*key, c)) for c in range(max(1, -(-n // size)))]
     return [torch.cat(parts)[:n] for parts in zip(*chunks)]
 
 

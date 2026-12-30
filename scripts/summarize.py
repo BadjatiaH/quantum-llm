@@ -178,7 +178,7 @@ def load(paths, metric=None):
                 configs[r["config"]].add(path)
         rows += part
     if len(configs) > 1:
-        print("warning: these rows were run with different configs (steps, data sizes, circuit, ...), so "
+        print("warning: these rows were run with different configs (steps, validation size, circuit, ...), so "
               "comparing them mixes protocols: " +
               "; ".join(f"config {c} in {', '.join(sorted(ps))}" for c, ps in sorted(configs.items())))
     lm = bool(rows) and not _blank(rows[0].get("sel_loss")) and _blank(rows[0].get("sel_acc"))

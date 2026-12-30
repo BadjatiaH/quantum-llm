@@ -74,7 +74,7 @@ class LinearHeadClassifier(_FrozenEncoderClassifier):
 
 
 class CompressedHeadClassifier(_FrozenEncoderClassifier):
-    """Set ``mixer`` in the config: quantum | mlp | linear | identity."""
+    """Set ``mixer`` in the config: quantum | fourier | mlp | linear | identity."""
 
     def __init__(self, n_classes, config=None):
         super().__init__(n_classes, config or {})

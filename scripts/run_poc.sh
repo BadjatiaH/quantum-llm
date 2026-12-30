@@ -52,8 +52,8 @@ QUANTUM="quantum_noent_head quantum_head"
 # Same grid for every model, selected per run on the validation split.
 TUNE="lr=0.0003,0.001,0.003 mixer_lr=0.001,0.01"
 # The smallest classical controls (1-unit MLP, rank-1 CP model) fail to train from some
-# initialisations (a dead hidden unit, a collapsed product: 3 and 2 of 16 in an offline check,
-# against 0 of 16 for quantum_head), so they get three initialisations, picked on validation
+# initialisations (a dead hidden unit, a collapsed product: 6 and 5 of 48 in an offline check,
+# against 0 of 48 for quantum_head), so they get three initialisations, picked on validation
 # like any hyperparameter. That favours the controls; to give every model restarts, add
 # restart=0,1,2 to TUNE (three times the cost).
 RESTARTS="mlp_matched_head:restart=0,1,2 fourier_cp_head@fourier_rank=match:restart=0,1,2"

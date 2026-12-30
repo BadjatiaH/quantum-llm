@@ -211,14 +211,15 @@ The scripts behind the stages can be used directly:
 - **Controls that can train.** The smallest classical controls, the 1-unit
   `mlp_matched_head` and the rank-1 `fourier_cp_head@fourier_rank=match`, fail to train
   from some initialisations (a dead hidden unit; a product of 8 factors that collapses to a
-  constant): 3 and 2 of 16 in an offline check, against 0 of 16 for `quantum_head`; every
-  other head checked (each stage-3 quantum variant, rank-1 low-rank, rank-2 CP, `mlp_head`,
-  `compress_only_head`; 8 initialisations each) trained every time. A control stuck at
-  chance would hand the quantum head wins that say nothing about generalisation, so in the
-  classification stages these two get three initialisations (`restart=0,1,2`), picked on
-  validation like any hyperparameter; in the offline check, validation picked one that
-  trained for each of the 5 failures. This favours the controls; the LM arm's controls
-  trained from every initialisation and get none.
+  constant): 6 and 5 of 48 in an offline check (synthetic task, 8 qubits, 500 steps),
+  against 0 of 48 for `quantum_head`. Of the other heads checked (8 initialisations each:
+  every stage-3 quantum variant, `mlp_head`, `compress_only_head`, rank-2 CP, rank-1
+  low-rank) only rank-1 low-rank failed, once, and the study tunes its rank over 1–8. A
+  control stuck at chance would hand the quantum head wins that say nothing about
+  generalisation, so in the classification stages these two get three initialisations
+  (`restart=0,1,2`), picked on validation like any hyperparameter; in the offline check,
+  validation picked one that trained for each of the 11 failures. This favours the
+  controls; the LM arm's controls trained from every initialisation and get none.
 - **Selection never sees the test split.** Classification: 200 validation sentences
   from SST-2 *train*, disjoint from the training subset; SST-2 *validation* (872,
   fixed across seeds) is the test set. LM: WikiText validation selects, WikiText test

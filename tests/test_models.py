@@ -82,9 +82,13 @@ def test_tensor_fourier_spans_circuit(name):
 
 @pytest.mark.parametrize("mode", ["tensor", "separable", "lowrank", "cp"])
 def test_fourier_modes_forward(mode):
+    import contextlib
     from models.mixers import FourierMixer
-    m = FourierMixer({"circuit": "reupload_circuit", "n_qubits": 3, "n_layers": 2, "fourier_mode": mode,
-                      "fourier_rank": 2, "fourier_spectral": 0.1})
+    # the CP model has no per-frequency coefficients to penalise, and says so
+    with (pytest.warns(UserWarning, match="no effect with fourier_mode=cp") if mode == "cp"
+          else contextlib.nullcontext()):
+        m = FourierMixer({"circuit": "reupload_circuit", "n_qubits": 3, "n_layers": 2, "fourier_mode": mode,
+                          "fourier_rank": 2, "fourier_spectral": 0.1})
     out = m((torch.rand(5, 3) * 2 - 1) * torch.pi)
     assert out.shape == (5, 3)
     loss = out.sum() + (m.penalty() if m.penalty() is not None else 0)

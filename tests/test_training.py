@@ -9,6 +9,34 @@ from models import get_model
 from helpers import DEC, ENC
 
 
+def test_config_keys_are_the_ones_the_code_reads(tmp_path, capsys):
+    """utils.CONFIG_KEYS, which typos are checked against, is exactly the set of keys the code
+    reads, and the shipped configs use no others. Unknown keys in a config file are warned
+    about; --set into a missing or null section creates it, into a scalar fails clearly."""
+    import glob
+    import re
+    import yaml
+    from utils import CONFIG_KEYS, load_config
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    pattern = re.compile(r"""\b(?:config|cfg)(?:\.get\(|\.setdefault\(|\[)["']([A-Za-z0-9_]+)["']""")
+    read = set()
+    for path in glob.glob(f"{root}/*.py") + glob.glob(f"{root}/*/*.py"):
+        if os.sep + "tests" + os.sep not in path:
+            with open(path, encoding="utf-8") as f:
+                read |= set(pattern.findall(f.read()))
+    assert read == CONFIG_KEYS, (sorted(read - CONFIG_KEYS), sorted(CONFIG_KEYS - read))
+    for path in glob.glob(f"{root}/configs/*.yaml"):
+        with open(path, encoding="utf-8") as f:
+            assert set(yaml.safe_load(f)) <= CONFIG_KEYS, path
+    cfg = tmp_path / "c.yaml"
+    cfg.write_text("n_layer: 4\ndataset: null\n")
+    assert load_config(str(cfg), ["dataset.name=imdb"])["dataset"] == {"name": "imdb"}
+    assert "unknown config keys ['n_layer']" in capsys.readouterr().err
+    cfg.write_text("dataset: sst2\n")
+    with pytest.raises(SystemExit, match="dataset is 'sst2', not a mapping"):
+        load_config(str(cfg), ["dataset.name=imdb"])
+
+
 def test_smoke_training_runs():
     from train_classifier import run
     from utils import load_config

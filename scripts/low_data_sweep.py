@@ -42,7 +42,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from circuits import max_frequency  # noqa: E402
 from models import LM_REGISTRY, MODEL_REGISTRY, SKLEARN_MODELS  # noqa: E402
 from train_classifier import run as run_classifier  # noqa: E402
-from utils import console_safe, load_config, parse_yaml, report_device, run_stem  # noqa: E402
+from utils import console_safe, load_config, parse_yaml, report_device, run_stem, unknown_keys  # noqa: E402
 
 DEFAULT_MODELS = ["linear_head", "mlp_head", "mlp_matched_head", "fourier_head", "fourier_sep_head",
                   "compress_only_head", "quantum_noent_head", "quantum_head"]
@@ -397,6 +397,8 @@ def main():
                         "timing sweep's CSV (run_poc.sh stage 0); with --resume, finished rows are left out")
     args = p.parse_args()
     console_safe()
+    # a model, size or seed listed twice would be run twice and counted twice
+    args.models, args.n_train, args.seeds = (list(dict.fromkeys(v)) for v in (args.models, args.n_train, args.seeds))
     try:  # one "Loading weights" bar per run (thousands in a sweep) only buries the results
         from transformers.utils import logging as hf_logging
         hf_logging.disable_progress_bar()
@@ -408,6 +410,14 @@ def main():
     if not args.estimate:
         report_device(base)
     grid = parse_tune(args.tune)
+    for spec in args.models:  # a typo here would run the default under a label that says otherwise
+        name, overrides = parse_spec(spec)
+        if name not in MODEL_REGISTRY and name not in SKLEARN_MODELS:
+            raise SystemExit(f"--models {spec}: unknown model '{name}'")
+        if unknown_keys(overrides):
+            raise SystemExit(f"--models {spec}: unknown config keys {unknown_keys(overrides)}")
+    if unknown_keys(grid):
+        raise SystemExit(f"--tune: unknown config keys {unknown_keys(grid)}")
     model_grid = {}
     for item in args.tune_model:
         m, _, kv = item.partition(":")
@@ -417,7 +427,10 @@ def main():
                              "they choose C on validation themselves (sk_C_grid)")
         if name not in MODEL_REGISTRY:  # a typo would silently tune nothing
             raise SystemExit(f"--tune-model {item}: unknown model '{name}'")
-        model_grid.setdefault(m, {}).update(parse_tune([kv]))
+        axes = parse_tune([kv])
+        if unknown_keys(axes):
+            raise SystemExit(f"--tune-model {item}: unknown config keys {unknown_keys(axes)}")
+        model_grid.setdefault(m, {}).update(axes)
     if (grid or model_grid) and not base.get("n_val"):
         raise SystemExit("--tune needs a validation split: set n_val in the config")
     trials_path = os.path.splitext(args.out)[0] + ".trials.csv"

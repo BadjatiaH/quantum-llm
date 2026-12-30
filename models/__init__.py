@@ -112,9 +112,11 @@ def get_model(config):
 def count_parameters(model):
     """Trainable parameter counts: total, quantum (circuit weights), classical, mixer (the
     part that differs between compared heads, quantum or not) and quantum_effective."""
+    from models.mixers import QuantumMixer
     trainable = [(n, p.numel()) for n, p in model.named_parameters() if p.requires_grad]
     total = sum(k for _, k in trainable)
-    quantum = sum(k for n, k in trainable if "mixer.weights" in n)
+    quantum = sum(p.numel() for m in model.modules() if isinstance(m, QuantumMixer)
+                  for p in m.parameters() if p.requires_grad)
     mixer = sum(k for n, k in trainable if ".mixer." in f".{n}")
     # circuit weights the outputs depend on (the rest are last-layer Z rotations that commute
     # with the readout; see circuits.param_counts)

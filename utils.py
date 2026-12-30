@@ -22,6 +22,30 @@ _Loader.add_implicit_resolver(
     list("-+0123456789"))
 
 
+# Every top-level config key the code reads (the README's configuration reference explains
+# them). A key outside this set is almost always a typo, which would otherwise be ignored
+# silently: `n_layer: 4` runs the default circuit depth under a label that says otherwise.
+CONFIG_KEYS = frozenset("""
+    model seed run_name n_classes
+    backbone random_backbone tokenizer torch_dtype unfreeze_last_n
+    dataset text_file synthetic n_train max_train_blocks n_val n_eval max_eval_blocks
+    pooling max_length dropout
+    block_size max_train_eval_blocks grad_clip adapter_layers adapter_type gate_init prompt max_new_tokens
+    fallback_on_error
+    mixer circuit n_qubits n_layers entangle angle_norm device shots diff_method quantum_init_scale restart
+    mixer_hidden mixer_l2 fourier_mode fourier_degree fourier_rank fourier_spectral fourier_spectral_power
+    sk_C sk_C_grid
+    steps max_steps epochs eval_every batch_size lr mixer_lr quantum_lr weight_decay
+    output_dir cache_embeddings cache_dir token_cache_dir use_cache eval_batch_size encode_batch_size verbose
+    torch_device
+""".split())
+
+
+def unknown_keys(keys):
+    """The keys in ``keys`` that are not config keys (see CONFIG_KEYS), sorted."""
+    return sorted(k for k in keys if k not in CONFIG_KEYS)
+
+
 def parse_yaml(text):
     """YAML text (a file's contents or one --set / --tune value) -> Python value."""
     return yaml.load(text, Loader=_Loader)
@@ -40,9 +64,17 @@ def load_config(path=None, overrides=()):
         key, value = item.split("=", 1)
         node = config
         *parents, leaf = key.split(".")
-        for p in parents:
-            node = node.setdefault(p, {})
+        for i, p in enumerate(parents):
+            if node.get(p) is None:  # absent, or `dataset: null` in the file
+                node[p] = {}
+            elif not isinstance(node[p], dict):
+                raise SystemExit(f"--set {item}: {'.'.join(parents[:i + 1])} is {node[p]!r}, not a mapping")
+            node = node[p]
         node[leaf] = parse_yaml(value)
+    unknown = unknown_keys(config)
+    if unknown:
+        print(f"warning: unknown config keys {unknown} (typos?) are ignored; the README's configuration "
+              "reference lists the keys", file=sys.stderr)
     return config
 
 

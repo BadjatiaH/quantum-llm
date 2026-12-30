@@ -168,6 +168,9 @@ class FourierMixer(nn.Module):
             self.register_buffer("degree", torch.cat([self.k, self.k]).repeat(n))  # matches flatten order
             self.lin = nn.Linear(2 * K * n, n)
         elif self.mode == "cp":
+            if self.spectral:
+                warnings.warn("fourier_spectral has no effect with fourier_mode=cp (its coefficients are "
+                              "factorised, not one per frequency)", stacklevel=2)
             r = config.get("fourier_rank", "match")
             if r == "match":
                 target = circuit_param_count(config)

@@ -48,6 +48,28 @@ def test_a_value_the_spec_sets_is_not_tuned_over():
     assert "restart" not in grid_for("fourier_cp_head", grid, per_model)
 
 
+def test_sweep_refuses_unknown_config_keys(tmp_path):
+    """A typo in a variant or a tuning axis would run the default model under a label that says
+    otherwise: the sweep stops before running anything. A spec listed twice is run once."""
+    import subprocess
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    timing = tmp_path / "timing.csv"
+    timing.write_text("label,train_seconds\nquantum_head,1\n")
+    cmd = [sys.executable, "scripts/low_data_sweep.py", "--config", "configs/smoke_test.yaml", "--set", "n_val=8",
+           "--n-train", "16", "--seeds", "0", "--out", str(tmp_path / "s.csv"), "--estimate", str(timing)]
+    for extra, message in (
+            (["--models", "quantum_head@n_layer=4"], "--models quantum_head@n_layer=4: unknown config keys ['n_layer']"),
+            (["--models", "quantum_hed"], "--models quantum_hed: unknown model 'quantum_hed'"),
+            (["--models", "quantum_head", "--tune", "lrr=0.001"], "--tune: unknown config keys ['lrr']"),
+            (["--models", "fourier_cp_head", "--tune-model", "fourier_cp_head:fourier_rnk=1,2"],
+             "unknown config keys ['fourier_rnk']")):
+        r = subprocess.run(cmd + extra, cwd=root, capture_output=True, text=True)
+        assert r.returncode != 0 and message in r.stderr, (extra, r.stderr[-400:])
+    r = subprocess.run(cmd + ["--models", "quantum_head@n_layers=4", "quantum_head@n_layers=4"], cwd=root,
+                       capture_output=True, text=True)
+    assert r.returncode == 0 and "1 runs to do" in r.stdout, r.stdout + r.stderr
+
+
 def test_tune_model_refuses_an_unknown_model(tmp_path):
     import subprocess
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

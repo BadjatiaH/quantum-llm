@@ -50,12 +50,14 @@ QUANTUM="quantum_noent_head quantum_head"
 # Same grid for every model, selected per run on the validation split.
 TUNE="lr=0.0003,0.001,0.003 mixer_lr=0.001,0.01"
 # RQ2: regularisation strengths / ranks, also selected on validation.
-RQ2_MODELS="fourier_l2_head fourier_spectral_head fourier_lowrank_head fourier_cp_head mlp_matched_head@mixer_l2=0.001"
+# fourier_cp_head tunes its rank; @fourier_rank=match keeps exactly the circuit's parameter
+# budget (the Caro-style few-parameters control), since a spec's own value is never tuned over.
+RQ2_MODELS="fourier_l2_head fourier_spectral_head fourier_lowrank_head fourier_cp_head fourier_cp_head@fourier_rank=match mlp_matched_head@mixer_l2=0.001"
 # LM runs cost ~100x a head run, so the LM grid is smaller (still identical for every model).
 LM_TUNE="mixer_lr=0.001,0.01"
 LM_BASELINES="bottleneck_adapter_lm mlp_adapter_lm mlp_matched_adapter_lm fourier_adapter_lm fourier_sep_adapter_lm compress_only_adapter_lm"
 LM_QUANTUM="quantum_noent_adapter_lm quantum_adapter_lm"
-LM_RQ2_MODELS="fourier_l2_adapter_lm fourier_spectral_adapter_lm fourier_lowrank_adapter_lm fourier_cp_adapter_lm"
+LM_RQ2_MODELS="fourier_l2_adapter_lm fourier_spectral_adapter_lm fourier_lowrank_adapter_lm fourier_cp_adapter_lm fourier_cp_adapter_lm@fourier_rank=match"
 LM_RQ2_GRID="fourier_l2_adapter_lm:mixer_l2=0.0001,0.001,0.01
              fourier_spectral_adapter_lm:fourier_spectral=0.0001,0.001,0.01
              fourier_lowrank_adapter_lm:fourier_rank=1,4

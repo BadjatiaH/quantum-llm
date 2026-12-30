@@ -185,6 +185,14 @@ TRIAL_FIELDS = ["label", "n_train", "seed", "hp", "val_acc", "sel_acc", "final_a
                 "final_loss"]
 
 
+def grid_for(spec, grid, model_grid):
+    """The tuning grid of one model spec: the common grid plus its model's --tune-model axes,
+    minus any key the spec sets itself (``fourier_cp_head@fourier_rank=match`` keeps the
+    matched rank even when fourier_cp_head's rank is tuned)."""
+    name, overrides = parse_spec(spec)
+    return {k: v for k, v in {**grid, **model_grid.get(name, {})}.items() if k not in overrides}
+
+
 def n_trials(grid, has_mixer):
     """Number of runs ``run_tuned`` makes for this grid (no mixer: the mixer_lr axis is dropped)."""
     total = 1
@@ -229,7 +237,7 @@ def estimate(todo, grid, model_grid, timing_paths, out):
     rows, how = {}, {}
     for n, seed, spec in todo:
         name, _ = parse_spec(spec)
-        g = {**grid, **model_grid.get(name, {})}
+        g = grid_for(spec, grid, model_grid)
         k = n_trials(g, has_mixer(name)) if g and name not in SKLEARN_MODELS else 1
         t, how[spec] = per_run(spec, name)
         runs, trials, total = rows.get(spec, (0, 0, 0.0))
@@ -345,7 +353,7 @@ def main():
                     name, overrides = parse_spec(spec)
                     cfg = copy.deepcopy(base) | overrides | {"model": name, "n_train": n, "seed": seed,
                                                              "run_name": safe_label(spec)}
-                    g = {**grid, **model_grid.get(name, {})}
+                    g = grid_for(spec, grid, model_grid)
                     if g and name not in SKLEARN_MODELS:  # sklearn models tune C on val themselves
                         res = run_tuned(cfg, g, trials, spec, args.keep_trial_weights)
                         trials_f.flush()

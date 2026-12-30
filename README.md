@@ -53,8 +53,9 @@ Caro et al. (2022) bound a circuit's generalisation gap by roughly
 √(T log T / N) for T trainable gates, and our circuit has 32 parameters (28 of which the
 outputs depend on, see below) against `fourier_head`'s 52 k. So the same function class is
 given the same advantages classically: L2, a spectral penalty toward simple low-frequency
-terms, a low-rank head, and a factorised model with 32 parameters. If the quantum gain
-disappears against these, it was regularisation, not "quantum".
+terms, a low-rank head, and a factorised model with the circuit's parameter budget
+(`fourier_cp_head@fourier_rank=match`: 32 parameters; plain `fourier_cp_head` tunes its
+rank). If the quantum gain disappears against these, it was regularisation, not "quantum".
 
 Not every circuit weight counts. A Z rotation in the last layer, followed only by gates that
 commute with Z (CZ, or CNOTs) and the ⟨Z⟩ readout, cannot change any output: it never
@@ -184,7 +185,7 @@ The scripts behind the stages can be used directly:
 
 | script | does |
 |---|---|
-| `scripts/low_data_sweep.py` | every model × `--n-train` × `--seeds` → one CSV row each; `--tune` / `--tune-model` grids chosen on validation; model variants as `name@key=value,…`; `--estimate timing.csv` prints the sweep's time without running it |
+| `scripts/low_data_sweep.py` | every model × `--n-train` × `--seeds` → one CSV row each; `--tune` / `--tune-model` grids chosen on validation; model variants as `name@key=value,…` (a key a variant sets is never tuned over); `--estimate timing.csv` prints the sweep's time without running it |
 | `scripts/summarize.py` | CSV(s) → markdown report + plots (pass several CSVs to pool them) |
 | `scripts/diagnose.py run` | analyses saved quantum runs (classification or LM, auto-detected; other runs are skipped) |
 | `scripts/diagnose.py scan` | gradient variance vs qubits and layers (barren plateaus), no training; averaged over the effective parameters only |

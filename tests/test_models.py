@@ -799,6 +799,17 @@ def test_resume_drops_trials_of_an_interrupted_run(tmp_path):
         (s, f"lr={lr}") for s in ("0", "1") for lr in ("0.001", "0.003"))
 
 
+def test_a_value_the_spec_sets_is_not_tuned_over():
+    """fourier_cp_head@fourier_rank=match must stay at the matched rank even when
+    --tune-model tunes fourier_cp_head's rank (the trial's value used to win)."""
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"))
+    from low_data_sweep import grid_for
+    grid, per_model = {"lr": [1e-3, 3e-3], "mixer_lr": [0.01]}, {"fourier_cp_head": {"fourier_rank": ["match", 4]}}
+    assert grid_for("fourier_cp_head@fourier_rank=match", grid, per_model) == grid
+    assert grid_for("fourier_cp_head", grid, per_model) == {**grid, "fourier_rank": ["match", 4]}
+    assert grid_for("quantum_head@lr=0.01", grid, per_model) == {"mixer_lr": [0.01]}
+
+
 def test_sweep_estimate_counts_trials_and_skips_finished_rows(tmp_path):
     """--estimate runs nothing; it multiplies each model's timed run by its number of trials."""
     import subprocess

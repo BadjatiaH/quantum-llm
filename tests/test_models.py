@@ -360,6 +360,21 @@ def test_single_run_configs_follow_the_study_protocol(single, study):
     assert all(da[k] == db[k] for k in set(da) & set(db)), (da, db)
 
 
+def test_tokenizer_pads_on_the_right_for_last_token_pooling(tmp_path):
+    from tokenizers import Tokenizer, models as tk_models, pre_tokenizers
+    from transformers import PreTrainedTokenizerFast
+    from models.backbone import load_tokenizer, pool
+    tk = Tokenizer(tk_models.WordLevel({"<pad>": 0, "<unk>": 1, "good": 2, "film": 3}, unk_token="<unk>"))
+    tk.pre_tokenizer = pre_tokenizers.Whitespace()
+    PreTrainedTokenizerFast(tokenizer_object=tk, pad_token="<pad>", unk_token="<unk>",
+                            padding_side="left").save_pretrained(tmp_path)
+    tok = load_tokenizer({"backbone": str(tmp_path)})
+    enc = tok(["good film", "film"], padding="max_length", max_length=4, return_tensors="pt")
+    assert enc["input_ids"].tolist() == [[2, 3, 0, 0], [3, 0, 0, 0]]
+    hidden = enc["input_ids"].unsqueeze(-1).float()  # "hidden state" = token id, to read the pick
+    assert pool(hidden, enc["attention_mask"], "last").squeeze(-1).tolist() == [3.0, 3.0]
+
+
 def test_disjoint_val_split():
     """Validation indices come from the train split, class-balanced and disjoint from the
     training subset, so model / LR selection never looks at the reported eval split."""

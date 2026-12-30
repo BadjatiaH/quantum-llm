@@ -38,6 +38,10 @@ def load_tokenizer(config):
     tok = AutoTokenizer.from_pretrained(config.get("tokenizer") or config["backbone"])
     if tok.pad_token is None:
         tok.pad_token = tok.eos_token
+    # Right padding: "last" pooling reads the last real token at mask.sum() - 1, and models
+    # with absolute positions see every text start at position 0. Some decoder tokenizers
+    # pad on the left by default. (The LM arm never pads: fixed blocks, one prompt.)
+    tok.padding_side = "right"
     return tok
 
 

@@ -293,6 +293,7 @@ model's defining keys (`mixer`, `fourier_mode`, `adapter_type`, and `entangle` f
 | section | answers |
 |---|---|
 | Scores | mean ± std per model and size (LM: loss with perplexity, plus the base model); parameters as `total (circuit, effective)` |
+| How to read the comparisons | the cell notation explained below |
 | Headline | quantum − best classical model |
 | RQ1 | quantum − `fourier_head` (the exact surrogate) of the *same function class*: same qubits, Fourier degree per input and angle normalisation (CSV columns `n_qubits`, `degree`, `angle_norm`); `–` when no such surrogate was run |
 | RQ2 | quantum − best regularised / parameter-limited surrogate, matched the same way |
@@ -387,25 +388,31 @@ protocol; `smoke_*.yaml` run offline.
 
 | key | meaning |
 |---|---|
-| `model` | a registry name (see [Models](#models)) |
-| `backbone` / `random_backbone` | HF hub id, or a config dict for an offline random model |
-| `dataset.*`, `text_file`, `synthetic` | data source (HF dataset, local text for the LM, or offline synthetic) |
-| `n_train` | training examples (classification) or 128-token blocks (LM), class-balanced / random per `seed`; `null` = all (minus the validation set) |
+| `model` | a registry name (see [Models](#models)); it also sets `mixer`, `fourier_mode`, `adapter_type` and `entangle`, and a config that overrides those is warned about |
+| `seed` | fixes the training subset, the batch order and the initialisation |
+| `backbone` / `random_backbone` | HF hub id, or a config dict for an offline random model; `tokenizer`: another tokenizer than the backbone's |
+| `dataset.*`, `text_file`, `synthetic` | data source: an HF dataset (`dataset.name`, `subset`, `text_field`, `label_field`, `train_split`, `eval_split`, and for the LM `val_split`; e.g. another classification dataset), local text for the LM (cut 90/5/5), or offline synthetic data |
+| `n_train` | training examples (classification) or 128-token blocks (LM; alias `max_train_blocks`), class-balanced / random per `seed`; `null` = all (minus the validation set) |
 | `n_val`, `n_eval`, `max_eval_blocks` | validation size (selection) and test size (`null` = full split) |
+| `pooling`, `max_length`, `dropout` | classification: sentence embedding (`mean`, `cls` or `last` token), tokenizer truncation length (64), dropout on the embedding before the head (0.1) |
+| `block_size`, `max_train_eval_blocks`, `grad_clip` | LM: tokens per block (128), training blocks the train loss is measured on (64), gradient-norm clip (1.0) |
+| `prompt`, `max_new_tokens` | LM: a greedy sample printed and saved after training (no effect on scores) |
 | `circuit`, `n_qubits`, `n_layers`, `entangle` | circuit choice |
 | `angle_norm` | `layer` (default): LayerNorm over the pre-angles (n − 2 free directions); `none`: all n (see [How the model works](#how-the-model-works)) |
 | `device`, `shots`, `diff_method` | simulator / hardware |
 | `quantum_init_scale` | std of the initial circuit weights |
 | `restart` | `0` (default); `k > 0` initialises the trained part (head or adapters) from another random stream at the same seed, keeping the data, batch order and frozen backbone; tune over it (`restart=0,1,2`) to give a model several initialisations, chosen on validation |
-| `steps`, `eval_every`, `batch_size` | training budget (classification single runs also accept `epochs`) |
-| `lr`, `mixer_lr`, `weight_decay` | learning rates (non-mixer / mixer) and AdamW decay of non-mixer weights |
+| `steps`, `eval_every`, `batch_size` | training budget (classification single runs also accept `epochs`; the LM accepts `max_steps` for `steps`) |
+| `lr`, `mixer_lr`, `weight_decay` | learning rates (non-mixer / mixer; `quantum_lr` is the old name of `mixer_lr`) and AdamW decay of non-mixer weights |
 | `mixer_l2`, `fourier_spectral`, `fourier_rank`, `mixer_hidden` | regularisation and size of classical mixers |
 | `fourier_degree`, `fourier_spectral_power` | Fourier mixers: highest frequency per input (default: the circuit's own) and the power p of the spectral penalty (default 2) |
 | `sk_C_grid` / `sk_C` | scikit-learn baselines: the C values tried on validation (default 0.01 … 100), or the one C without a validation split |
 | `adapter_layers`, `gate_init` | LM: how many final blocks get an adapter; initial gate (0 = identity) |
 | `torch_dtype` | backbone precision, default `float32` (always passed explicitly: transformers ≥ 5 would otherwise load SmolLM2 in the bfloat16 it is stored in); `float16`/`bfloat16` halve backbone memory, adapters stay fp32 |
 | `unfreeze_last_n` | also train the backbone's last k blocks (off in the study); they are saved with the run's weights |
-| `output_dir`, `cache_embeddings`, `cache_dir`, `token_cache_dir` | where runs, cached embeddings and (LM) tokenized corpora go |
+| `output_dir`, `cache_embeddings`, `cache_dir`, `token_cache_dir`, `use_cache` | where runs, cached embeddings and (LM) tokenized corpora go; `use_cache: false` neither reads nor writes the caches |
+| `eval_batch_size`, `encode_batch_size`, `verbose` | batch sizes for evaluation and for embedding the data; progress printing |
+| `fallback_on_error` | LM: an adapter whose circuit raises an error passes its input through instead (off; for flaky remote backends) |
 | `torch_device` | force a device (`cpu`, `cuda:1`); default: the GPU when PyTorch sees one |
 
 ## Code map

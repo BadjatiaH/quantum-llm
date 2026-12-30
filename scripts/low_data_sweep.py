@@ -138,29 +138,33 @@ def run_tuned(cfg, grid, trials_writer, label, keep_trial_weights=False):
 
 
 def function_class(cfg, quantum):
-    """(n_qubits, Fourier degree per input, angle_norm) of a compressed head, "" where it does
-    not apply. summarize.py matches every quantum model with Fourier surrogates of the same
-    class: the same basis, on the same inputs (angle_norm decides which angles can occur)."""
+    """(n_qubits, Fourier degree per input, angle_norm, cross_terms) of a compressed model, ""
+    where it does not apply. summarize.py matches every quantum model with Fourier surrogates
+    of the same class: the same basis, on the same inputs (angle_norm decides which angles
+    can occur). cross_terms: whether the functions have products of different qubits' terms,
+    as an entangling circuit's and fourier_mode tensor / lowrank / cp have; a product circuit
+    (entangle: false) and fourier_mode separable have single-qubit terms only."""
     compressed = cfg.get("mixer") is not None and cfg.get("adapter_type") != "bottleneck"
     if not compressed:
-        return "", "", ""
-    degree = ""
+        return "", "", "", ""
+    degree, cross = "", ""
     if quantum:
-        degree = max_frequency(cfg)
+        degree, cross = max_frequency(cfg), bool(cfg.get("entangle", True))
     elif cfg.get("mixer") == "fourier":
         degree = cfg.get("fourier_degree") or max_frequency(cfg)
-    return cfg.get("n_qubits", 8), degree, cfg.get("angle_norm", "layer")
+        cross = cfg.get("fourier_mode", "tensor") != "separable"
+    return cfg.get("n_qubits", 8), degree, cfg.get("angle_norm", "layer"), cross
 
 
 def make_row(spec, name, n, seed, res):
     cfg = res["config"]  # includes registry defaults
     sel = res["selected"] or {}
     quantum = res["params"]["quantum"] > 0
-    n_qubits, degree, angle_norm = function_class(cfg, quantum)
+    n_qubits, degree, angle_norm, cross_terms = function_class(cfg, quantum)
     row = {"label": spec, "model": name,
            "circuit": cfg.get("circuit", "qufex_circuit") if quantum else "",
            "n_qubits": n_qubits, "n_layers": cfg.get("n_layers") if n_qubits != "" else "", "degree": degree,
-           "angle_norm": angle_norm,
+           "angle_norm": angle_norm, "cross_terms": cross_terms,
            "entangle": cfg.get("entangle", True) if quantum else "",
            "n_train": n, "seed": seed,
            "trainable": res["params"]["trainable"], "quantum": res["params"]["quantum"],
@@ -183,7 +187,8 @@ def make_row(spec, name, n, seed, res):
     return row
 
 
-FIELDS = ["label", "model", "circuit", "n_qubits", "n_layers", "degree", "angle_norm", "entangle", "n_train", "seed",
+FIELDS = ["label", "model", "circuit", "n_qubits", "n_layers", "degree", "angle_norm", "cross_terms", "entangle",
+          "n_train", "seed",
           "trainable", "quantum", "quantum_effective", "mixer", "hp", "sel_acc", "val_acc", "sel_step", "final_acc",
           "best_acc", "sel_train_acc", "final_train_acc", "train_seconds", "tune_seconds", "wall_seconds",
           # LM adapters (mean token cross-entropy, nats; perplexity = exp)
@@ -371,13 +376,17 @@ def open_csv(path, fields, resume):
 
 
 def main():
-    p = argparse.ArgumentParser()
-    p.add_argument("--config", required=True)
-    p.add_argument("--set", nargs="*", default=[])
-    p.add_argument("--models", nargs="+", default=DEFAULT_MODELS)
-    p.add_argument("--n-train", nargs="+", type=int, default=[16, 32, 64, 128, 256])
-    p.add_argument("--seeds", nargs="+", type=int, default=[0, 1, 2, 3, 4])
-    p.add_argument("--out", default="results/sweep.csv")
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--config", required=True, help="YAML config shared by every run (e.g. configs/poc_sst2.yaml)")
+    p.add_argument("--set", nargs="*", default=[], metavar="KEY=VALUE", help="config overrides, as for a single run")
+    p.add_argument("--models", nargs="+", default=DEFAULT_MODELS, metavar="SPEC",
+                   help="registry names (models/__init__.py), or variants name@key=value,key=value")
+    p.add_argument("--n-train", nargs="+", type=int, default=[16, 32, 64, 128, 256], metavar="N",
+                   help="training-set sizes (examples; LM adapters: 128-token blocks)")
+    p.add_argument("--seeds", nargs="+", type=int, default=[0, 1, 2, 3, 4], metavar="SEED",
+                   help="each seed draws its own training subset, batch order and initialisation")
+    p.add_argument("--out", default="results/sweep.csv",
+                   help="CSV with one row per (model, size, seed); tuning trials go to <out>.trials.csv")
     p.add_argument("--resume", action="store_true",
                    help="skip rows already in --out (a run tuned on another grid, or run with another "
                         "config, than this sweep's is run again)")

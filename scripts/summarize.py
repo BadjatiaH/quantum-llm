@@ -209,10 +209,16 @@ def load(paths, metric=None):
         q = int(r["quantum"])  # effective: the circuit weights the outputs depend on (older CSVs: all)
         plist[r["label"]].append((int(r["trainable"]), q, int(r.get("mixer") or 0),
                                   int(r.get("quantum_effective") or q)))
-        # function class of a compressed head: (qubits, Fourier degree per input, angle_norm),
-        # "" if unknown; CSVs from before angle_norm existed only had the LayerNorm
+        # function class of a compressed head: (qubits, Fourier degree per input, angle_norm,
+        # cross-qubit terms), "" if unknown; CSVs from before angle_norm existed only had the
+        # LayerNorm, and those from before cross_terms tell it by the circuit's entangle flag
+        # or the surrogate's name
         nq = r.get("n_qubits") or ""
-        fclass[r["label"]].append((nq, r.get("degree") or "", r.get("angle_norm") or ("layer" if nq else "")))
+        cross = r.get("cross_terms") or ""
+        if not cross and nq:
+            cross = (r.get("entangle") or "" if q else
+                     str(family(r["label"]) != "fourier_sep_head") if family(r["label"]).startswith("fourier") else "")
+        fclass[r["label"]].append((nq, r.get("degree") or "", r.get("angle_norm") or ("layer" if nq else ""), cross))
     # median over rows: tuned ranks/layers can change the count from run to run
     params = {l: tuple(int(np.median([p[i] for p in ps])) for i in range(4)) for l, ps in plist.items()}
     labels = list(dict.fromkeys(r["label"] for r in rows if r["label"] in plist))
@@ -224,10 +230,17 @@ def load(paths, metric=None):
 
 
 def same_function_class(a, b, fclass):
-    """True unless the two models are known to differ in qubits, Fourier degree or angle
-    normalisation (which decides the inputs the functions are compared on)."""
-    fa, fb = fclass.get(a, ("", "", "")), fclass.get(b, ("", "", ""))
+    """True unless the two models are known to differ in qubits, Fourier degree, angle
+    normalisation (which decides the inputs the functions are compared on) or in having
+    cross-qubit terms."""
+    fa, fb = fclass.get(a, ("",) * 4), fclass.get(b, ("",) * 4)
     return not any(x and y and x != y for x, y in zip(fa, fb))
+
+
+def family(label):
+    """The classification model a label is a variant of: fourier_adapter_lm@x=1 -> fourier_head,
+    so both arms share the model families."""
+    return label.split("@")[0].replace("_adapter_lm", "_head")
 
 
 def holm(pvals):
@@ -261,13 +274,15 @@ def paired_test(a, b):
 
 
 def main():
-    p = argparse.ArgumentParser()
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("csv", nargs="+", help="one or more sweep CSVs (same seeds / n_train; rows are pooled)")
     p.add_argument("--quantum", nargs="+", default=None,
                    help="labels to treat as quantum (default: every model with circuit weights, "
                         "the CSV's `quantum` column)")
-    p.add_argument("--out", default="results/summary")
-    p.add_argument("--metric", default=None, help="CSV column to compare (default: sel_acc if present)")
+    p.add_argument("--out", default="results/summary", help="writes <out>.md, <out>.png and <out>_gengap.png")
+    p.add_argument("--metric", default=None,
+                   help="CSV column to compare (default: sel_loss for LM sweeps, else sel_acc if present, "
+                        "else final_acc)")
     args = p.parse_args()
     console_safe()
 
@@ -361,23 +376,24 @@ def main():
                 "no part in the choice" if use_val else "chosen per n by the eval mean (no validation "
                 "column): this favours the classical side")
 
-    def kind(label):  # fourier_adapter_lm -> fourier_head, so both tasks share the families
-        return label.split("@")[0].replace("_adapter_lm", "_head")
-
-    surrogates = [l for l in classical if kind(l) == "fourier_head"]
-    reg_family = [l for l in classical if kind(l) in
+    # the exact surrogates: all Fourier terms (an entangling circuit's class), or single-qubit
+    # terms only (a product circuit's); matching the function class picks the right one
+    surrogates = [l for l in classical if family(l) in ("fourier_head", "fourier_sep_head")]
+    reg_family = [l for l in classical if family(l) in
                   ("fourier_l2_head", "fourier_spectral_head", "fourier_lowrank_head", "fourier_cp_head")]
     matched = ("Opponents are matched to each quantum model's function class (same number of qubits, "
-               "Fourier degree per input and angle_norm); – means no such opponent is in these CSVs.")
+               "Fourier degree per input and angle_norm, and cross-qubit terms only if the circuit "
+               "entangles); – means no such opponent is in these CSVs.")
     lines += family_table(
         "Headline: quantum − best classical",
         f"Best classical model in brackets, {sel_note}. p_holm = Holm-corrected over this table.",
         best_of(classical))
     lines += family_table(
         "RQ1: quantum − exact Fourier surrogate (same function class)",
-        "`fourier_head` / `fourier_adapter_lm` can represent every function the circuit can, with free coefficients. "
-        "Δ > 0: the circuit's constraints help (inductive bias). Δ ≈ 0: no evidence the circuit "
-        f"adds anything a classical model with the same function class lacks. {matched}",
+        "`fourier_head` / `fourier_adapter_lm` can represent every function an entangling circuit can, with free "
+        "coefficients; `fourier_sep_head` / `fourier_sep_adapter_lm` every function a product circuit "
+        "(`entangle: false`) can. Δ > 0: the circuit's constraints help (inductive bias). Δ ≈ 0: no evidence the "
+        f"circuit adds anything a classical model with the same function class lacks. {matched}",
         best_of(surrogates, match=True))
     lines += family_table(
         "RQ2: quantum − best regularised / parameter-limited surrogate",

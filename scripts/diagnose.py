@@ -373,10 +373,11 @@ def scan(args):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
-    r = sub.add_parser("run")
-    r.add_argument("json", nargs="+", help="run JSON(s) saved by train_classifier.py")
+    r = sub.add_parser("run", help="analyse saved quantum runs (classification or LM)")
+    r.add_argument("json", nargs="+", help="run JSON(s) saved by train_classifier.py, train_lm.py or the sweep "
+                                           "(the .pt weights next to each are reloaded)")
     r.add_argument("--out", help="write all reports to this JSON file")
-    s = sub.add_parser("scan")
+    s = sub.add_parser("scan", help="gradient variance vs qubits and layers (barren plateaus), no training")
     s.add_argument("--circuits", nargs="+", default=["qufex_circuit", "qbnet_circuit", "reupload_circuit"])
     s.add_argument("--qubits", nargs="+", type=int, default=[2, 4, 6, 8, 10])
     s.add_argument("--layers", nargs="+", type=int, default=[1, 2, 4])

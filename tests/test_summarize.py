@@ -117,6 +117,26 @@ def test_summarize_matches_surrogate_function_class(tmp_path):
     assert rq1["| `quantum_head@circuit=reupload_circuit`"].startswith("–")     # degree 2: no surrogate in the CSV
 
 
+@pytest.mark.parametrize("sep_val,explicit", [(0.62, False), (0.55, True)])
+def test_rq1_pairs_a_product_circuit_with_the_single_qubit_surrogate(tmp_path, sep_val, explicit):
+    """A product circuit (entangle: false) can only make sums of single-qubit functions, so its
+    exact surrogate is fourier_sep_head, an entangling circuit's fourier_head, whichever scores
+    higher on validation. CSVs from before the cross_terms column tell it from the entangle
+    flag and the surrogate's name."""
+    rows = []
+    for s in range(3):
+        for lab, q, ent, cross, acc in (("quantum_head", 32, "True", "True", 0.70),
+                                        ("quantum_noent_head", 32, "False", "False", 0.66),
+                                        ("fourier_head", 0, "", "True", 0.60), ("fourier_sep_head", 0, "", "False", sep_val)):
+            row = {"label": lab, "n_train": 32, "seed": s, "trainable": 100, "quantum": q, "mixer": 50,
+                   "n_qubits": 8, "degree": 1, "angle_norm": "layer", "entangle": ent, "sel_acc": acc + 0.01 * s,
+                   "val_acc": acc, "sel_train_acc": 0.9}
+            rows.append(row | ({"cross_terms": cross} if explicit else {}))
+    rq1 = dict(r.split(" | ", 1) for r in _table(_summarize(tmp_path, rows), "RQ1"))
+    assert "[`fourier_head`]" in rq1["| `quantum_head`"]
+    assert "[`fourier_sep_head`]" in rq1["| `quantum_noent_head`"]
+
+
 def test_figures_give_every_model_its_own_style_and_rank_gaps_by_effective_params(tmp_path):
     from summarize import draw_figures, effective_mixer, mixer_label, series_styles
     labels = [f"model_{i}" for i in range(30)] + ["quantum_head"]

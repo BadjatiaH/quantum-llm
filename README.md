@@ -209,7 +209,8 @@ low-data setting. It is the same for every model, so it does not bias comparison
 ## Models
 
 All names are registered in `models/__init__.py`. Each classification head
-`xxx_head` has a generative twin `xxx_adapter_lm` with the same mixer. A name fixes the
+`xxx_head` has a generative twin `xxx_adapter_lm` with the same mixer, except
+`linear_head`, whose LM counterpart is `bottleneck_adapter_lm`. A name fixes the
 model's defining keys (`mixer`, `fourier_mode`, `adapter_type`, and `entangle` for the
 `noent` models); a config that sets one of them differently gets a warning, since e.g.
 `entangle: true` in a base config would quietly turn `quantum_noent_head` into `quantum_head`.
@@ -414,6 +415,9 @@ weights are deleted once the chosen trial is copied to the run's own name, unles
   since WikiText is close to SmolLM's pretraining data.
 - **No noise model.** `shots` simulates sampling noise; gate noise (e.g. `default.mixed`
   with noise channels) is not wired into the circuits.
+- **Constrained angles.** The default compressor's LayerNorm leaves the circuit n − 2 free
+  input directions (6 of 8). Both sides of every RQ1/RQ2 comparison share it, but an
+  absolute claim about what 8 qubits can do should cite stage 3's `angle_norm=none` rows.
 - **Caro bound proxy.** T is taken as the number of circuit parameters, not trainable
   gates; it is not shown for the LM, where tokens are not independent samples.
 - **Multiple comparisons.** Holm correction covers each headline table, not the whole

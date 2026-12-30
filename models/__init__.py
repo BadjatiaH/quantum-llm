@@ -64,6 +64,7 @@ LM_REGISTRY = {
     "fourier_adapter_lm": _with(AdapterLM, mixer="fourier", fourier_mode="tensor"),
     "fourier_sep_adapter_lm": _with(AdapterLM, mixer="fourier", fourier_mode="separable"),
     "compress_only_adapter_lm": _with(AdapterLM, mixer="identity"),
+    "linear_mixer_adapter_lm": _with(AdapterLM, mixer="linear"),
     # RQ2
     "fourier_l2_adapter_lm": _with(AdapterLM, mixer="fourier", fourier_mode="tensor", mixer_l2=1e-3),
     "fourier_spectral_adapter_lm": _with(AdapterLM, mixer="fourier", fourier_mode="tensor", fourier_spectral=1e-3),

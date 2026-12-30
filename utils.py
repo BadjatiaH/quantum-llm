@@ -17,6 +17,8 @@ def load_config(path=None, overrides=()):
         with open(path, encoding="utf-8") as f:
             config = yaml.safe_load(f) or {}
     for item in overrides:
+        if "=" not in item:
+            raise SystemExit(f"--set expects KEY=VALUE, got '{item}'")
         key, value = item.split("=", 1)
         node = config
         *parents, leaf = key.split(".")

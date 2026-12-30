@@ -107,7 +107,7 @@ def reupload_circuit(n_qubits, n_layers, entangle=True):
             for i in range(n_qubits):
                 qml.RY(_angle(inputs, i), wires=i)
                 qml.Rot(weights[layer, i, 0], weights[layer, i, 1], weights[layer, i, 2], wires=i)
-            if entangle:
+            if entangle and n_qubits > 1:
                 for i in range(n_qubits):
                     qml.CNOT(wires=[i, (i + 1) % n_qubits])
                 if n_qubits >= 4:

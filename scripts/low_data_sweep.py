@@ -119,6 +119,7 @@ def run_tuned(cfg, grid, trials_writer, label):
         for ext in (".json", ".pt"):
             shutil.copyfile(src + ext, os.path.join(out_dir, stem + ext))
     best["tune_seconds"] = round(spent, 2)
+    best["n_trials"] = len(seen)
     return best
 
 
@@ -253,7 +254,9 @@ def main():
                     f.flush()
                     score = (f"loss={row['sel_loss']:.4f} (base {row['base_loss']:.4f})" if res.get("task") == "lm"
                              else f"acc={row['sel_acc']:.3f}")
-                    print(f"n={n:5d} seed={seed} {spec:45s} {score} {row['hp']} ({row['train_seconds']:.0f}s)")
+                    took = (f"{row['tune_seconds']:.0f}s for {res['n_trials']} trials" if res.get("n_trials")
+                            else f"{row['train_seconds']:.0f}s")
+                    print(f"n={n:5d} seed={seed} {spec:45s} {score} {row['hp']} ({took})")
     trials_f.close()
 
 

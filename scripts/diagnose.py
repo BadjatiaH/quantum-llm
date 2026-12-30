@@ -138,7 +138,7 @@ def analyze_run(json_path, max_points=2000):
     surrogate = fourier_surrogate(model, config, feats, all_feats["train"], data["eval"][2][:max_points], device)
     report = {
         "run": json_path,
-        "eval_acc": (result.get("selected") or result["final"])["eval_acc"],
+        "eval_acc": round((result.get("selected") or result["final"])["eval_acc"], 4),
         **stats,
         "qubit_contribution_share": [round(float(x), 3) for x in contrib],
         "fourier_surrogate": surrogate,
@@ -378,12 +378,16 @@ def main():
     if args.cmd == "scan":
         scan(args)
         return
-    reports = [analyze_lm_run(j) if load_json(j).get("task") == "lm" else analyze_run(j) for j in args.json]
-    for rep in reports:
-        print(json.dumps(rep, indent=2))
     if args.out:
         os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
-        save_json(reports, args.out)
+    reports = []
+    for i, j in enumerate(args.json, 1):
+        print(f"[{i}/{len(args.json)}] analysing {j}", file=sys.stderr, flush=True)
+        rep = analyze_lm_run(j) if load_json(j).get("task") == "lm" else analyze_run(j)
+        print(json.dumps(rep, indent=2), flush=True)
+        reports.append(rep)
+        if args.out:  # saved after every run, so an interrupted batch keeps what it finished
+            save_json(reports, args.out)
 
 
 if __name__ == "__main__":

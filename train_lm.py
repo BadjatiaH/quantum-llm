@@ -22,7 +22,7 @@ import torch
 from torch.utils.data import DataLoader, TensorDataset
 
 from data import load_lm_blocks
-from models import count_parameters, get_model
+from models import count_parameters, get_model, model_name
 from utils import cli, mixer_lr, param_groups, pick_device, save_json, set_seed
 
 
@@ -44,6 +44,7 @@ def perplexity(model, loader, device):
 
 def run(config):
     config = dict(config)
+    model_name(config)  # fail before any data is loaded
     set_seed(config.get("seed", 0))
     device = pick_device(config)
     tokenizer = None

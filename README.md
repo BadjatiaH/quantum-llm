@@ -126,7 +126,9 @@ interrupt and rerun the same stage to continue.
 | 8 | LM diagnostics: surrogate swapped into the LM | 6 | `results/lm_diagnostics.json` |
 
 Suggested order: `0`, `1`, then `2 → 5 → 4`, then `6 → 7 → 8`; stage 3 any time.
-Trim with environment variables:
+Trim with environment variables (`SEEDS`, `NS`, `LM_SEEDS`, `LM_NS`; `CFG` / `LM_CFG` swap
+the config, e.g. for another dataset; stages 4 and 8 then look for runs in that config's
+`output_dir`, at its smallest, middle and largest sizes):
 
 ```bash
 SEEDS="0 1 2" bash scripts/run_poc.sh 2
@@ -138,6 +140,10 @@ LM_SEEDS="0 1" LM_NS="8 128" bash scripts/run_poc.sh 6
 
 An LM run costs roughly 100× a head run, which is why the LM stages use fewer seeds
 and a smaller tuning grid. Check stage 0 before committing to a full sweep.
+
+On Windows, run the stages from Git Bash or WSL. Reports are written as UTF-8, and
+consoles that cannot show Δ or ρ get a `?` instead of a crash. A CSV written by an
+older version of the sweep is migrated to the current columns when you `--resume`.
 
 The scripts behind the stages can be used directly:
 
@@ -162,8 +168,9 @@ The scripts behind the stages can be used directly:
 - **Selection never sees the test split.** Classification: 200 validation sentences
   from SST-2 *train*, disjoint from the training subset; SST-2 *validation* (872,
   fixed across seeds) is the test set. LM: WikiText validation selects, WikiText test
-  reports. Checkpoints are chosen on validation (early stopping), and the reported
-  score is the test score at that checkpoint (`sel_acc` / `sel_loss`).
+  reports. Checkpoints are chosen on validation (early stopping; ties in accuracy go to
+  the lower validation loss), and the reported score is the test score at that
+  checkpoint (`sel_acc` / `sel_loss`).
 - **Paired seeds.** A seed fixes the training subset, so every model sees the same data
   at a given (size, seed); comparisons are per-seed differences.
 - **Strongest opponent.** Headline tables compare against the *best* classical model at
@@ -224,14 +231,15 @@ All names are registered in `models/__init__.py`. Each classification head
 |---|---|
 | Scores | mean ± std per model and size (LM: loss with perplexity, plus the base model) |
 | Headline | quantum − best classical model |
-| RQ1 | quantum − `fourier_head` (the exact surrogate) |
-| RQ2 | quantum − best regularised / parameter-limited surrogate |
+| RQ1 | quantum − `fourier_head` (the exact surrogate) of the *same function class*: same qubits and Fourier degree per input (CSV columns `n_qubits`, `degree`); `–` when no such surrogate was run |
+| RQ2 | quantum − best regularised / parameter-limited surrogate, matched the same way |
 | Generalisation gap | train − test per model, with the Caro scale for quantum models and the correlation between parameter count and gap |
 | All pairwise | quantum − every other model |
 
-Each cell is `Δ ± s.e., wins/seeds, p` (paired t-test; Wilcoxon in brackets with ≥ 6
-seeds; `p_holm` corrected over the table). **Δ > 0 always means quantum is better**: for
-the LM the score is −loss, so Δ is the reduction in held-out loss.
+Each cell is `Δ ± s.e., wins/seeds, p` (paired t-test, or the exact sign test when every
+seed gives the same difference; Wilcoxon in brackets with ≥ 6 seeds; `p_holm` corrected
+over the table). A cell with one shared seed shows Δ only. **Δ > 0 always means quantum
+is better**: for the LM the score is −loss, so Δ is the reduction in held-out loss.
 
 How to interpret the combinations:
 
@@ -279,14 +287,20 @@ reference code; if you have the reference implementations, replace them in
 
 | `device` | notes |
 |---|---|
-| `torch` (study default) | built-in exact statevector simulator (`circuits/torch_sim.py`); runs the same circuit definitions on the GPU; matches PennyLane to 1e-10 including gradients; ~2× faster on CPU |
+| `torch` (study default) | built-in exact statevector simulator (`circuits/torch_sim.py`); runs the same circuit definitions on the GPU; matches PennyLane to 1e-10 including gradients; 6–18× faster than `default.qubit` on CPU (it plans each circuit once and fuses its gates) |
 | `default.qubit` | PennyLane exact simulator (CPU); needed for finite `shots` |
-| `lightning.qubit` | faster PennyLane C++ simulator (`pip install pennylane-lightning`) |
-| `ionq.simulator`, `ionq.qpu` | IonQ cloud (`pip install pennylane-ionq`, set `IONQ_API_KEY`); use `shots` and `diff_method=parameter-shift` |
+| `lightning.qubit` | faster PennyLane C++ simulator (`pip install pennylane-lightning`); adjoint gradients by default |
+| `ionq.simulator`, `ionq.qpu` | IonQ cloud (`pip install pennylane-ionq`, set `IONQ_API_KEY`); use `shots` |
+
+`diff_method` defaults to backprop on exact `default.qubit`, adjoint on exact `lightning.*`,
+and parameter-shift otherwise (finite shots, IonQ). Those last two cannot differentiate a
+broadcast batch with respect to its inputs, which are trainable here (they come from the
+compressor), so the batch is split into one circuit per sample: training with shots or
+on IonQ works, at N circuit evaluations (times the shift count) per step.
 
 ```bash
 python train_classifier.py --config configs/sst2_quantum_head.yaml \
-  --set device=ionq.simulator shots=1000 diff_method=parameter-shift
+  --set device=ionq.simulator shots=1000
 ```
 
 Train in simulation and evaluate on hardware; the LM adapter needs B·T circuits per
@@ -313,7 +327,7 @@ protocol; `smoke_*.yaml` run offline.
 | `model` | a registry name (see [Models](#models)) |
 | `backbone` / `random_backbone` | HF hub id, or a config dict for an offline random model |
 | `dataset.*`, `text_file`, `synthetic` | data source (HF dataset, local text for the LM, or offline synthetic) |
-| `n_train` | training examples (classification) or 128-token blocks (LM), class-balanced / random per `seed` |
+| `n_train` | training examples (classification) or 128-token blocks (LM), class-balanced / random per `seed`; `null` = all (minus the validation set) |
 | `n_val`, `n_eval`, `max_eval_blocks` | validation size (selection) and test size (`null` = full split) |
 | `circuit`, `n_qubits`, `n_layers`, `entangle` | circuit choice |
 | `device`, `shots`, `diff_method` | simulator / hardware |
@@ -322,7 +336,8 @@ protocol; `smoke_*.yaml` run offline.
 | `lr`, `mixer_lr`, `weight_decay` | learning rates (non-mixer / mixer) and AdamW decay of non-mixer weights |
 | `mixer_l2`, `fourier_spectral`, `fourier_rank`, `mixer_hidden` | regularisation and size of classical mixers |
 | `adapter_layers`, `gate_init` | LM: how many final blocks get an adapter; initial gate (0 = identity) |
-| `torch_dtype` | e.g. `float16` to halve backbone memory; adapters stay fp32 |
+| `torch_dtype` | backbone precision, default `float32` (always passed explicitly: transformers ≥ 5 would otherwise load SmolLM2 in the bfloat16 it is stored in); `float16`/`bfloat16` halve backbone memory, adapters stay fp32 |
+| `unfreeze_last_n` | also train the backbone's last k blocks (off in the study); they are saved with the run's weights |
 | `output_dir`, `cache_embeddings`, `cache_dir` | where runs and cached embeddings go |
 
 ## Code map
@@ -354,8 +369,10 @@ Outputs: `runs/` (per-run JSON + weights; tuning trials under `trials/`),
 
 ## Limitations and open issues
 
-- **Not yet run on real data.** The pipeline has been tested end to end only on synthetic
-  data with tiny random models; the first real numbers come from running the stages.
+- **Not yet run on real data.** Every stage has been run end to end through the real
+  loading path (tokenizer, `from_pretrained`, `load_dataset`) with tiny stand-in models
+  and SST-2 / WikiText-shaped local data, but not on MiniLM, SmolLM2 or the real datasets;
+  the first real numbers come from running the stages.
 - **One dataset per arm.** A second classification dataset would show the result isn't
   specific to SST-2; a domain corpus (`text_file:`) gives the LM arm a stronger signal,
   since WikiText is close to SmolLM's pretraining data.

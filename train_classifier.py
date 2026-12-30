@@ -28,7 +28,7 @@ from torch import nn
 from torch.utils.data import DataLoader, TensorDataset
 
 from data import load_classification
-from models import SKLEARN_MODELS, count_parameters, get_model
+from models import SKLEARN_MODELS, count_parameters, get_model, model_name
 from utils import cli, mixer_lr, param_groups, pick_device, save_json, set_seed
 
 
@@ -131,7 +131,7 @@ def run_sklearn(config):
 
 def run(config):
     config = dict(config)  # never modify the caller's config (the sweep reuses it)
-    if config.get("model") in SKLEARN_MODELS:
+    if model_name(config) in SKLEARN_MODELS:
         return run_sklearn(config)
     set_seed(config.get("seed", 0))
     device = pick_device(config)

@@ -44,9 +44,11 @@ class _FrozenEncoderClassifier(TrainedStateMixin, nn.Module):
         return self
 
     def encode(self, input_ids, attention_mask):
+        """Pooled sentence embedding, always float32: the head is float32 whatever the
+        backbone's ``torch_dtype`` (half precision only saves backbone memory)."""
         with torch.set_grad_enabled(not self.backbone_frozen and torch.is_grad_enabled()):
             out = self.backbone(input_ids=input_ids, attention_mask=attention_mask)
-        return pool(out.last_hidden_state, attention_mask, self.pooling)
+        return pool(out.last_hidden_state, attention_mask, self.pooling).float()
 
     def head(self, features):
         raise NotImplementedError

@@ -59,7 +59,7 @@ def load(paths, metric=None):
             part = list(csv.DictReader(f))
         for lab in {r["label"] for r in part}:
             if lab in seen:
-                print(f"warning: `{lab}` is in both {seen[lab]} and {path}; later rows win per seed")
+                print(f"note: `{lab}` is in both {seen[lab]} and {path}; using {path} where both have a seed")
             seen.setdefault(lab, path)
         rows += part
     lm = bool(rows) and not _blank(rows[0].get("sel_loss")) and _blank(rows[0].get("sel_acc"))
@@ -126,7 +126,9 @@ def paired_test(a, b):
     if len(d) > 1:
         from scipy import stats
         if np.allclose(d, d[0]):
-            out["p_t"] = 0.0 if d[0] != 0 else 1.0
+            # zero variance: the t statistic is infinite (or 0/0); a p of 0 would overstate two
+            # seeds that happen to agree, so use the exact two-sided sign test instead
+            out["p_t"] = min(1.0, 2 * 0.5 ** len(d)) if d[0] != 0 else 1.0
         else:
             out["p_t"] = float(stats.ttest_rel([a[s] for s in seeds], [b[s] for s in seeds]).pvalue)
         if len(d) >= 6 and np.any(d != 0):
@@ -169,7 +171,8 @@ def main():
                 cells.append("–")
                 continue
             ppl = f" (ppl {math.exp(np.mean(v)):.2f})" if lm else ""
-            cells.append(f"{np.mean(v):.{4 if lm else 3}f} ± {np.std(v, ddof=1) if len(v) > 1 else 0:.{4 if lm else 3}f}{ppl}")
+            spread = f" ± {np.std(v, ddof=1):.{4 if lm else 3}f}" if len(v) > 1 else ""
+            cells.append(f"{np.mean(v):.{4 if lm else 3}f}{spread}{ppl}")
         t, q, _ = params[l]
         lines.append(f"| `{l}` | {t} ({q}) | " + " | ".join(cells) + " |")
 
@@ -177,7 +180,8 @@ def main():
               f"Δ = mean per-seed difference in {unit} ± std error (Δ > 0: quantum better"
               + ("; for the LM, Δ is the reduction in held-out loss" if lm else "") +
               "); wins = seeds where quantum was better; "
-              "p = paired t-test (Wilcoxon in brackets when ≥ 6 seeds). With many comparisons, "
+              "p = paired t-test (exact sign test when every seed gives the same difference; Wilcoxon "
+              "in brackets when ≥ 6 seeds). With many comparisons, "
               "treat p < 0.05 as suggestive, not conclusive.", ""]
     fmt = ".4f" if lm else ".3f"
 
@@ -185,6 +189,8 @@ def main():
         r = paired_test(a, b)
         if r["n"] == 0:
             return "–"
+        if r["n"] == 1:  # one shared seed: no error bar, no test
+            return f"{r['mean']:+{fmt}}, {r['wins']}/1 (one seed: no test)"
         pw = f" [{r['p_w']:.2g}]" if not math.isnan(r["p_w"]) else ""
         ph = f", p_holm={p_adj:.2g}" if p_adj is not None else ""
         return f"{r['mean']:+{fmt}} ± {r['se']:{fmt}}, {r['wins']}/{r['n']}, p={r['p_t']:.2g}{pw}{ph}"

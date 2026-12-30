@@ -173,6 +173,112 @@ def test_torch_sim_matches_pennylane(name, entangle):
     assert torch.allclose(sa, sb.to(sa.dtype), atol=1e-10)
 
 
+@pytest.mark.parametrize("name", list(CIRCUIT_REGISTRY))
+@pytest.mark.parametrize("entangle", [True, False])
+def test_fast_torch_sim_matches_generic_path(name, entangle):
+    """The fused fast path vs the gate-by-gate path: states, <Z> and all gradients."""
+    from circuits.torch_sim import TorchQNode, compile_plan
+    n, L = 4, 3
+    ops, shapes = CIRCUIT_REGISTRY[name](n, L, entangle=entangle)
+    assert compile_plan(ops, n, shapes) is not None                 # every library circuit is planned
+    torch.manual_seed(0)
+    x0 = (torch.rand(6, n, dtype=torch.float64) * 2 - 1) * torch.pi
+    w0 = {k: torch.rand(s, dtype=torch.float64) * 6 for k, s in shapes.items()}
+    res = []
+    for fast in (True, False):
+        x, w = x0.clone().requires_grad_(), {k: v.clone().requires_grad_() for k, v in w0.items()}
+        state = TorchQNode(ops, n, measure="state", fast=fast)(x, **w)
+        z = torch.stack(TorchQNode(ops, n, fast=fast)(x, **w), -1)
+        (z * torch.arange(1, n + 1) + state.abs().sum()).sum().backward()
+        res.append([state.detach(), z.detach(), x.grad] + [w[k].grad for k in sorted(w)])
+    for a, b in zip(*res):
+        assert torch.allclose(a, b, atol=1e-10)
+    single = TorchQNode(ops, n)(x0[0], **w0)                          # unbatched input
+    assert torch.allclose(torch.stack(single), res[0][1][0], atol=1e-10)
+
+
+def test_fast_gate_matrices_match_pennylane():
+    import pennylane as qml
+    from circuits.torch_sim import FAST_GATES, _gate_2x2
+    torch.manual_seed(0)
+    for name in FAST_GATES:
+        gate = getattr(qml, name)
+        p = [torch.rand(5, dtype=torch.float64) * 6 - 3 for _ in range(gate.num_params)]
+        ours = _gate_2x2(name, p)
+        for i in range(5):
+            assert torch.allclose(ours[i], torch.as_tensor(qml.matrix(gate(*[t[i] for t in p], wires=0))), atol=1e-12)
+
+
+def test_unplannable_circuit_falls_back_exactly():
+    """An angle computed from the input (2x) cannot be planned; the generic path takes over."""
+    import pennylane as qml
+    from circuits.torch_sim import TorchQNode, compile_plan
+
+    def ops(inputs, weights):
+        for i in range(3):
+            qml.RY(2 * inputs[..., i], wires=i)
+            qml.RX(weights[i], wires=i)
+        qml.CNOT(wires=[0, 1])
+        qml.CRZ(weights[3], wires=[1, 2])  # parametrised two-qubit gate
+
+    shapes = {"weights": (4,)}
+    assert compile_plan(ops, 3, shapes) is None
+    dev = qml.device("default.qubit", wires=3)
+
+    @qml.qnode(dev, interface="torch")
+    def ref(inputs, weights):
+        ops(inputs, weights)
+        return tuple(qml.expval(qml.PauliZ(i)) for i in range(3))
+    x, w = torch.rand(4, 3, dtype=torch.float64), torch.rand(4, dtype=torch.float64)
+    assert torch.allclose(torch.stack(TorchQNode(ops, 3)(x, weights=w)), torch.stack(ref(x, w)), atol=1e-10)
+
+
+@pytest.mark.parametrize("combined", [False, True])
+def test_fast_torch_sim_plans_around_gates_it_has_no_formula_for(combined):
+    """A parametrised two-qubit gate, a constant non-monomial two-qubit gate and a one-qubit
+    gate without a formula, inside a planned circuit; with ``combined``, an angle made of
+    two weights (w0 - w1), which must not be planned as a constant."""
+    import pennylane as qml
+    from circuits.torch_sim import TorchQNode, compile_plan
+
+    def ops(inputs, weights):
+        qml.RY(inputs[..., 0], wires=0)  # one group, three kinds of source
+        qml.RY(weights[4], wires=1)
+        qml.RY(inputs[..., 2], wires=2)
+        qml.RZ(weights[0] - weights[1] if combined else weights[0], wires=0)
+        qml.CRZ(weights[2], wires=[0, 1])
+        qml.ECR(wires=[1, 2])
+        qml.U2(inputs[..., 0], weights[3], wires=2)
+        qml.SWAP(wires=[0, 2])
+        qml.CNOT(wires=[2, 1])
+        qml.S(wires=1)
+        for i in range(3):  # constant angles, different per wire
+            qml.RX(0.3 * (i + 1), wires=i)
+        qml.CZ(wires=[0, 1])
+
+    plan = compile_plan(ops, 3, {"weights": (5,)})
+    if combined:
+        assert plan is None
+    else:
+        assert plan is not None and {st[0] for st in plan.steps} == {"u1s", "mono", "op"}
+    dev = qml.device("default.qubit", wires=3)
+
+    @qml.qnode(dev, interface="torch")
+    def ref(inputs, weights):
+        ops(inputs, weights)
+        return tuple(qml.expval(qml.PauliZ(i)) for i in range(3))
+    torch.manual_seed(0)
+    x0, w0 = torch.rand(5, 3, dtype=torch.float64) * 3, torch.rand(5, dtype=torch.float64) * 3
+    res = []
+    for qn in (TorchQNode(ops, 3), ref):
+        x, w = x0.clone().requires_grad_(), w0.clone().requires_grad_()
+        out = torch.stack(qn(x, weights=w), -1)
+        (out * torch.tensor([1.0, 2.0, 3.0], dtype=torch.float64)).sum().backward()
+        res.append((out.detach(), x.grad, w.grad))
+    for a, b in zip(*res):
+        assert torch.allclose(a, b, atol=1e-10)
+
+
 def test_disjoint_val_split():
     from data import balanced_subsample, disjoint_val
     labels = [i % 2 for i in range(500)]
@@ -471,6 +577,41 @@ def test_real_classification_path(hf_assets, tmp_path):
     assert res["selected"] is not None and len(res["history"]) == 2
     sk = run({**cfg, "model": "logreg_sk"})  # reuses the cached embeddings
     assert 0.0 <= sk["final"]["eval_acc"] <= 1.0 and len(os.listdir(tmp_path / "emb")) == 3
+
+
+@pytest.mark.parametrize("dtype", ["float16", "bfloat16"])
+def test_half_precision_classification_backbone(hf_assets, tmp_path, dtype):
+    """torch_dtype halves the backbone only: embeddings reach the float32 head as float32."""
+    from train_classifier import run
+    cfg = {"backbone": hf_assets["bert"], "dataset": {"name": hf_assets["sst2"]}, "max_length": 16,
+           "model": "quantum_head", "n_qubits": 4, "device": "torch", "n_train": 16, "n_val": 8,
+           "steps": 2, "torch_dtype": dtype, "cache_dir": str(tmp_path / "emb"), "verbose": False}
+    assert run(dict(cfg))["selected"] is not None
+    assert run({**cfg, "model": "logreg_sk"})["selected"] is not None
+
+
+def test_all_training_data_with_a_validation_set(hf_assets):
+    """n_train: null (all of it) with n_val: the validation set is carved out of the train split."""
+    from data import load_classification, train_val_indices
+    from models.backbone import load_tokenizer
+    labels = [i % 2 for i in range(100)]
+    for n_train in (None, 20):
+        tr, va = train_val_indices(labels, n_train, 10, seed=0)
+        assert len(va) == 10 and not set(tr) & set(va)
+        assert len(tr) == (90 if n_train is None else 20)
+    cfg = {"backbone": hf_assets["bert"], "dataset": {"name": hf_assets["sst2"]}, "max_length": 16, "n_val": 10}
+    tok = load_tokenizer(cfg)
+    n_all = len(load_classification({**cfg, "n_val": None}, tok)["train"][0])
+    d = load_classification(cfg, tok)
+    assert len(d["val"][0]) == 10 and len(d["train"][0]) == n_all - 10
+
+
+def test_missing_model_fails_before_loading_anything():
+    from train_classifier import run as run_cls
+    from train_lm import run as run_lm
+    for run in (run_cls, run_lm):
+        with pytest.raises(ValueError, match="no model given"):
+            run({"backbone": "/nonexistent", "dataset": {"name": "/nonexistent"}})
 
 
 def test_real_lm_path(hf_assets, tmp_path):

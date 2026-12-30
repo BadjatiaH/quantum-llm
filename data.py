@@ -12,6 +12,8 @@ def balanced_subsample(labels, n_total, seed):
     """Indices of a class-balanced subsample of size ~n_total (None = all)."""
     if n_total is None:
         return list(range(len(labels)))
+    if not len(labels):
+        raise ValueError("no examples left to sample from")
     rng = random.Random(seed)
     by_class = {}
     for i, y in enumerate(labels):
@@ -33,6 +35,18 @@ def disjoint_val(labels, train_idx, n_val, seed):
     rest = [i for i in range(len(labels)) if i not in taken]
     sub = balanced_subsample([labels[i] for i in rest], n_val, seed + 100_003)
     return [rest[j] for j in sub]
+
+
+def train_val_indices(labels, n_train, n_val, seed):
+    """(train indices, validation indices or None), disjoint. With ``n_train`` None (all
+    the data) and ``n_val`` set, the validation set is carved out first and the rest is
+    trained on; otherwise the validation set comes from what the training subset left."""
+    if n_train is None and n_val:
+        val_idx = balanced_subsample(labels, n_val, seed + 100_003)
+        taken = set(val_idx)
+        return [i for i in range(len(labels)) if i not in taken], val_idx
+    train_idx = balanced_subsample(labels, n_train, seed)
+    return train_idx, (disjoint_val(labels, train_idx, n_val, seed) if n_val else None)
 
 
 def _column(split, name):
@@ -61,11 +75,11 @@ def load_classification(config, tokenizer=None):
     seed = config.get("seed", 0)
     train_split, eval_split = d.get("train_split", "train"), d.get("eval_split", "validation")
     train_labels = _column(ds[train_split], label_f)
-    train_idx = balanced_subsample(train_labels, config.get("n_train"), seed)
+    train_idx, val_idx = train_val_indices(train_labels, config.get("n_train"), config.get("n_val"), seed)
     splits = [("train", train_split, train_idx),
               ("eval", eval_split, balanced_subsample(_column(ds[eval_split], label_f), config.get("n_eval"), 0))]
-    if config.get("n_val"):
-        splits.append(("val", train_split, disjoint_val(train_labels, train_idx, config["n_val"], seed)))
+    if val_idx is not None:
+        splits.append(("val", train_split, val_idx))
     for split_key, split, idx in splits:
         part = ds[split].select(idx)
         enc = tokenizer(_column(part, text_f), padding="max_length", truncation=True,

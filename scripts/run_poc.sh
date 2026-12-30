@@ -82,7 +82,10 @@ case "$STAGE" in
                  "quantum_head@n_qubits=4" "fourier_head@n_qubits=4" "mlp_matched_head@n_qubits=4" \
                  "quantum_head@quantum_init_scale=1.0" \
         --n-train 32 128 --seeds $SEEDS --out results/mechanism.csv
-      python scripts/summarize.py results/mechanism.csv --out results/mechanism ;;
+      # pooled with stage 2 when it exists: the variants then meet the real baselines and the
+      # 8-qubit Fourier surrogate (its quantum_head rows are replaced by this stage's, same config)
+      if [[ -f results/main.csv ]]; then POOL=results/main.csv; else POOL=; fi
+      python scripts/summarize.py $POOL results/mechanism.csv --out results/mechanism ;;
   4)  # Includes the Fourier surrogate: can a classical model in the circuit's exact basis,
       # fitted to the trained circuit (oracle) or to the training points only (data), replace it?
       # Runs of stage 2 at the smallest, middle and largest n_train.

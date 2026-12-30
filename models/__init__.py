@@ -67,8 +67,18 @@ LM_REGISTRY = {
 MODEL_REGISTRY = {**CLASSIFIER_REGISTRY, **LM_REGISTRY}
 
 
+def model_name(config):
+    """config['model'], with a clear error when it is missing (the study configs leave it
+    out because the sweep sets it)."""
+    name = config.get("model")
+    if not name:
+        raise ValueError("no model given: set `model:` in the config or pass --set model=<name> "
+                         f"(one of {list(MODEL_REGISTRY) + sorted(SKLEARN_MODELS)})")
+    return name
+
+
 def get_model(config):
-    name = config["model"]
+    name = model_name(config)
     if name in SKLEARN_MODELS:
         raise ValueError(f"'{name}' is a scikit-learn baseline: use train_classifier.run")
     if name not in MODEL_REGISTRY:

@@ -330,6 +330,20 @@ def test_models_compared_at_a_seed_differ_only_in_the_mixer_at_init():
             assert all(torch.equal(x, y) for x, y in zip(a.compress.state_dict().values(), b.compress.state_dict().values()))
 
 
+def test_lm_base_loss_is_the_frozen_model_whatever_gate_init():
+    import train_lm
+    from utils import load_config
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    res = {}
+    for g in (0.0, 0.5):
+        cfg = load_config(os.path.join(root, "configs/smoke_lm.yaml"),
+                          ["steps=1", "verbose=false", f"gate_init={g}", "model=mlp_adapter_lm"])
+        res[g] = train_lm.run(cfg)
+    assert res[0.5]["base"] == res[0.0]["base"]
+    # the gates were restored: training started from gate_init, so step 1 differs from base
+    assert res[0.5]["history"][0]["eval_loss"] != pytest.approx(res[0.5]["base"]["eval_loss"], abs=1e-4)
+
+
 @pytest.mark.parametrize("single,study", [("sst2_quantum_head.yaml", "poc_sst2.yaml"),
                                           ("smollm_quantum_adapter.yaml", "poc_lm.yaml")])
 def test_single_run_configs_follow_the_study_protocol(single, study):

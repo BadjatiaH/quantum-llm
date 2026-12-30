@@ -11,8 +11,10 @@ Same protocol as train_classifier.py, so the two are comparable:
     ``fourier_spectral``)
 
 Metric: mean token cross-entropy (nats/token); perplexity = exp(loss).
-Adapters are zero-gated, so the step-0 loss is the base model's (``base``).
+``base`` is the frozen model's loss (adapter gates at zero); with the default
+``gate_init: 0`` it is also the loss at step 0.
 """
+import contextlib
 import json
 import math
 import os
@@ -40,6 +42,23 @@ def mean_loss(model, loader, device):
 
 def perplexity(model, loader, device):
     return math.exp(mean_loss(model, loader, device))
+
+
+@contextlib.contextmanager
+def adapters_off(model):
+    """The frozen base model: every adapter's gate at zero (its block returns its input
+    exactly), whatever ``gate_init``; the gates are restored on exit."""
+    gates = [a.gate for a in getattr(model, "adapters", []) if hasattr(a, "gate")]
+    saved = [g.detach().clone() for g in gates]
+    with torch.no_grad():
+        for g in gates:
+            g.zero_()
+    try:
+        yield model
+    finally:
+        with torch.no_grad():
+            for g, v in zip(gates, saved):
+                g.copy_(v)
 
 
 def run(config):
@@ -72,7 +91,8 @@ def run(config):
         print(f"[{config['model']}] adapted layers {model.adapted_indices}  params {params}  "
               f"train blocks {len(blocks['train'])}")
 
-    base = {f"{k}_loss": mean_loss(model, l, device) for k, l in loaders.items() if k != "train"}
+    with adapters_off(model):  # the base model, also when gate_init is not zero
+        base = {f"{k}_loss": mean_loss(model, l, device) for k, l in loaders.items() if k != "train"}
     if verbose:
         print("base model: " + "  ".join(f"{k} {v:.4f} (ppl {math.exp(v):.2f})" for k, v in base.items()))
 

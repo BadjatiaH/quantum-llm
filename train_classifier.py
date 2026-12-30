@@ -44,8 +44,8 @@ def _cache_key(config, split):
     keys = ["backbone", "random_backbone", "tokenizer", "torch_dtype", "dataset", "synthetic", "max_length",
             "pooling", "n_eval"]
     # the eval set doesn't depend on n_train/seed and the validation set not on n_train
-    # (data.train_val_indices), unless the data is synthetic or the backbone is random (its
-    # weights then depend on the seed)
+    # (data.train_val_indices), unless the backbone is random (its weights then depend on the
+    # seed); synthetic data is keyed on everything too, to be safe (it is cheap to encode)
     if split == "train" or config.get("synthetic") or config.get("random_backbone"):
         keys += ["n_train", "n_val", "seed"]
     elif split == "val":

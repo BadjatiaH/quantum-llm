@@ -819,6 +819,26 @@ def test_training_subsets_are_nested_across_sizes():
     assert train_val_indices(labels, 16, 200, 0)[0] != train_val_indices(labels, 16, 200, 1)[0]
 
 
+def test_synthetic_data_is_drawn_like_the_real_data():
+    """Offline runs follow the study's protocol too: eval fixed, validation fixed across
+    sizes, training sets nested across sizes (and different per seed)."""
+    from data import load_classification, load_lm_blocks
+    base = {"synthetic": {"n_eval": 40, "seq_len": 8, "vocab_size": 20}, "n_val": 24}
+    a, b, c = (load_classification({**base, "n_train": n, "seed": sd}) for n, sd in ((16, 0), (100, 0), (16, 1)))
+    assert torch.equal(a["train"][0], b["train"][0][:16]) and torch.equal(a["train"][2], b["train"][2][:16])
+    assert len(b["train"][0]) == 100 and len(a["eval"][0]) == 40 and len(a["val"][0]) == 24
+    assert torch.equal(a["val"][0], b["val"][0]) and torch.equal(a["eval"][0], b["eval"][0])
+    assert torch.equal(a["eval"][0], c["eval"][0])
+    assert not torch.equal(a["train"][0], c["train"][0]) and not torch.equal(a["val"][0], c["val"][0])
+    ids, _, y = b["train"]
+    assert torch.equal((ids == 1).any(1).long(), y)  # label = whether token 1 appears
+    lm = {"synthetic": {"vocab_size": 50, "n_eval": 20}, "block_size": 12, "n_val": 18}
+    x, z, w = (load_lm_blocks({**lm, "n_train": n, "seed": sd}) for n, sd in ((8, 0), (40, 0), (8, 1)))
+    assert torch.equal(x["train"], z["train"][:8]) and not torch.equal(x["train"], w["train"])
+    assert torch.equal(x["eval"], w["eval"]) and torch.equal(x["val"], w["val"]) and torch.equal(x["val"], z["val"])
+    assert x["eval"].shape == (20, 12) and x["val"].shape == (18, 12) and z["train"].shape == (40, 12)
+
+
 def test_all_training_data_with_a_validation_set(hf_assets):
     """n_train: null (all of it) with n_val: the validation set is carved out of the train split."""
     from data import load_classification, train_val_indices

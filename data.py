@@ -1,8 +1,22 @@
 """Datasets: Hugging Face text classification / LM corpora, plus an offline
 synthetic option so tests and smoke runs need no downloads."""
+import hashlib
 import random
 
 import torch
+
+
+def _stream(*key):
+    """A generator of its own for ``key`` (hashed: no two keys share a stream)."""
+    h = hashlib.sha256(repr(key).encode()).digest()
+    return torch.Generator().manual_seed(int.from_bytes(h[:8], "little") >> 1)
+
+
+def _chunked(n, key, make_chunk, size=64):
+    """``n`` rows made in chunks of ``size``, chunk c from stream (*key, c): the first k rows
+    are the same for every n >= k, so sets drawn this way are nested across sizes."""
+    chunks = [make_chunk(size, _stream(*key, c)) for c in range(-(-n // size))]
+    return [torch.cat(parts)[:n] for parts in zip(*chunks)]
 
 
 # ---------------------------------------------------------------------------
@@ -86,20 +100,26 @@ def load_classification(config, tokenizer=None):
 
 
 def _synthetic_classification(spec, seed):
-    """Label = whether token 1 appears in the sequence. Learnable, offline."""
-    g = torch.Generator().manual_seed(seed)
+    """Label = whether token 1 appears in the sequence. Learnable, offline. Drawn like the
+    real data: the eval set is the same for every seed and size, the validation set for
+    every size, and training sets are nested across sizes."""
     vocab, T = spec.get("vocab_size", 100), spec.get("seq_len", 16)
 
-    def make(n):
+    def chunk(n, g):
         ids = torch.randint(2, vocab, (n, T), generator=g)
         labels = torch.randint(0, 2, (n,), generator=g)
         pos = torch.randint(0, T, (n,), generator=g)
         ids[labels == 1, pos[labels == 1]] = 1
+        return ids, labels
+
+    def make(n, *key):
+        ids, labels = _chunked(n, ("synthetic", vocab, T) + key, chunk)
         return ids, torch.ones_like(ids), labels
 
-    out = {"train": make(spec.get("n_train", 64)), "eval": make(spec.get("n_eval", 64)), "n_classes": 2}
+    out = {"train": make(spec.get("n_train", 64), "train", seed), "eval": make(spec.get("n_eval", 64), "eval"),
+           "n_classes": 2}
     if spec.get("n_val"):
-        out["val"] = make(spec["n_val"])
+        out["val"] = make(spec["n_val"], "val", seed)
     return out
 
 
@@ -122,18 +142,23 @@ def load_lm_blocks(config, tokenizer=None):
     n_train = config.get("n_train") or config.get("max_train_blocks")
     n_val, n_eval = config.get("n_val"), config.get("max_eval_blocks", 64)
 
-    if config.get("synthetic"):
-        s = config["synthetic"]
-        g = torch.Generator().manual_seed(seed)
-        base = torch.randint(0, s.get("vocab_size", 100), (block,), generator=g)
-        def make(n):  # a repeated pattern with noise, so loss can drop quickly
+    if config.get("synthetic"):  # drawn like the real blocks: one corpus, eval and val fixed,
+        s = config["synthetic"]   # the training blocks of a seed nested across sizes
+        vocab = s.get("vocab_size", 100)
+        key = ("synthetic-lm", vocab, block)
+        base = torch.randint(0, vocab, (block,), generator=_stream(*key, "pattern"))
+
+        def chunk(n, g):  # a repeated pattern with noise, so loss can drop quickly
             x = base.repeat(n, 1)
             noise = torch.rand(x.shape, generator=g) < 0.1
-            x[noise] = torch.randint(0, s.get("vocab_size", 100), (int(noise.sum()),), generator=g)
-            return x
-        out = {"train": make(n_train or s.get("n_train", 32)), "eval": make(s.get("n_eval", 8))}
+            x[noise] = torch.randint(0, vocab, (int(noise.sum()),), generator=g)
+            return (x,)
+
+        def make(n, *k):
+            return _chunked(n, key + k, chunk, size=16)[0]
+        out = {"train": make(n_train or s.get("n_train", 32), "train", seed), "eval": make(s.get("n_eval", 8), "eval")}
         if n_val:
-            out["val"] = make(n_val)
+            out["val"] = make(n_val, "val")
         return out
 
     ids = _lm_token_ids(config, tokenizer)

@@ -1,13 +1,20 @@
 """Model registry, same pattern as the segmentation repo's ``MODEL_REGISTRY``."""
+import warnings
 
 from models.adapters import AdapterLM
 from models.classifiers import CompressedHeadClassifier, LinearHeadClassifier
+
+# Keys that make a registry model what it is: a config that sets one of them differently
+# (e.g. ``entangle: true`` in a base config) silently turns quantum_noent_head into
+# quantum_head, or fourier_head into a quantum head, so it is warned about.
+IDENTITY_KEYS = ("mixer", "fourier_mode", "adapter_type", "entangle")
 
 
 def _with(cls, **defaults):
     """Register a class with config defaults (explicit config keys win)."""
     def build(config, **kwargs):
         return cls(config={**defaults, **config}, **kwargs)
+    build.defaults = defaults
     return build
 
 
@@ -83,6 +90,11 @@ def get_model(config):
         raise ValueError(f"'{name}' is a scikit-learn baseline: use train_classifier.run")
     if name not in MODEL_REGISTRY:
         raise ValueError(f"Unknown model '{name}'. Available: {list(MODEL_REGISTRY)}")
+    defaults = MODEL_REGISTRY[name].defaults
+    for k in IDENTITY_KEYS:
+        if k in defaults and k in config and config[k] != defaults[k]:
+            warnings.warn(f"{name}: the config sets {k}={config[k]!r}, overriding the model's own "
+                          f"{k}={defaults[k]!r}; it is no longer the model its name says", stacklevel=2)
     if name in CLASSIFIER_REGISTRY:
         return MODEL_REGISTRY[name](config, n_classes=config.get("n_classes", 2))
     return MODEL_REGISTRY[name](config)

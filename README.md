@@ -118,7 +118,7 @@ interrupt and rerun the same stage to continue.
 | 0 | one run of each model at the largest size, to plan time on your GPU | – | `results/timing*.csv` |
 | 1 | pilot: 1 seed, 2 sizes, no tuning; checks the whole pipeline | – | `results/pilot.md` |
 | 2 | **RQ1**: every model × 6 sizes × 10 seeds, tuned | – | `results/main.md`, `.png` |
-| 3 | mechanism: depth, circuit type, entanglement, width, init | – | `results/mechanism.md` |
+| 3 | mechanism: depth, circuit type, entanglement, width, init (reported with stage 2's models once stage 2 has run) | – | `results/mechanism.md` |
 | 4 | diagnostics on stage-2 runs + trainability scan | 2 | `results/diagnostics.json`, `results/grad_scan.*` |
 | 5 | **RQ2**: regularised / parameter-matched surrogates | 2 | `results/rq2.md`, `results/rq2_gengap.png` |
 | 6 | **LM-RQ1**: adapters in SmolLM2, 4 sizes × 5 seeds | – | `results/lm_main.md` |
@@ -172,7 +172,8 @@ The scripts behind the stages can be used directly:
   the lower validation loss), and the reported score is the test score at that
   checkpoint (`sel_acc` / `sel_loss`).
 - **Paired seeds.** A seed fixes the training subset, so every model sees the same data
-  at a given (size, seed); comparisons are per-seed differences.
+  at a given (size, seed); comparisons are per-seed differences. Subsets are nested
+  across sizes: for a seed, the 16 examples are part of the 32, which are part of the 64.
 - **Strongest opponent.** Headline tables compare against the *best* classical model at
   each size, picked on validation, with Holm correction over the table.
 
@@ -182,7 +183,10 @@ low-data setting. It is the same for every model, so it does not bias comparison
 ## Models
 
 All names are registered in `models/__init__.py`. Each classification head
-`xxx_head` has a generative twin `xxx_adapter_lm` with the same mixer.
+`xxx_head` has a generative twin `xxx_adapter_lm` with the same mixer. A name fixes the
+model's defining keys (`mixer`, `fourier_mode`, `adapter_type`, and `entangle` for the
+`noent` models); a config that sets one of them differently gets a warning, since e.g.
+`entangle: true` in a base config would quietly turn `quantum_noent_head` into `quantum_head`.
 
 **The quantum models**
 
@@ -363,7 +367,9 @@ tests/               offline tests on tiny random backbones (simulator exactness
                      every model, sweep → summarize → diagnose for both arms)
 ```
 
-Outputs: `runs/` (per-run JSON + weights; tuning trials under `trials/`),
+Outputs: `runs/` (per-run JSON + weights; each tuning trial's JSON under `trials/`, whose
+weights are deleted once the chosen trial is copied to the run's own name, unless
+`--keep-trial-weights`),
 `results/` (sweep CSVs, `*.trials.csv` with every tuning trial, reports, plots),
 `cache/` (embeddings, tokenized corpora). All three are git-ignored.
 

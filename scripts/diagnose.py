@@ -21,8 +21,8 @@
    - interaction share     1 - R^2 of the best *separable* Fourier fit to the
                            trained circuit's outputs: the fraction of output
                            variance that comes from cross-qubit terms. ~0 means
-                           the trained circuit is effectively a product of
-                           single-qubit functions, so entanglement isn't being used.
+                           each output is effectively a sum of single-qubit
+                           functions, so entanglement isn't being used.
    - Fourier surrogate     a classical model in the circuit's exact Fourier basis,
                            fitted to the *trained* circuit's outputs, dropped into
                            the head in its place (Schreiber et al. 2023 style):
@@ -118,7 +118,7 @@ def analyze_run(json_path, max_points=2000):
     data = load_classification(config, tokenizer)
     set_seed(config.get("seed", 0))  # same init as training (matters for random test backbones)
     model = get_model(config).to(device)
-    model.load_trained_state(torch.load(weights_path, weights_only=True))
+    model.load_trained_state(torch.load(weights_path, map_location="cpu", weights_only=True))
     model.eval()
     config = {**config, **model.config}
     if not hasattr(model, "mixer") or not hasattr(model.mixer, "qnode"):
@@ -246,7 +246,7 @@ def analyze_lm_run(json_path, max_tokens=2048, max_fit_tokens=8192, seed=0):
     blocks = load_lm_blocks(config, tokenizer)
     set_seed(config.get("seed", 0))
     model = get_model(config).to(device)
-    model.load_trained_state(torch.load(os.path.splitext(json_path)[0] + ".pt", weights_only=True))
+    model.load_trained_state(torch.load(os.path.splitext(json_path)[0] + ".pt", map_location="cpu", weights_only=True))
     model.eval()
     config = {**config, **model.config}
     if not all(hasattr(a, "mixer") and hasattr(a.mixer, "qnode") for a in model.adapters):

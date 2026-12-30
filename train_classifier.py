@@ -55,7 +55,7 @@ def get_features(model, data, config, device):
     for split in [k for k in ("train", "eval", "val") if k in data]:
         path = os.path.join(cache_dir, _cache_key(config, split) + ".pt")
         if config.get("use_cache", True) and os.path.exists(path):
-            out[split] = torch.load(path, weights_only=True)
+            out[split] = torch.load(path, map_location="cpu", weights_only=True)
             continue
         ids, mask, _ = data[split]
         out[split] = encode_all(model, ids, mask, device, config.get("encode_batch_size", 64))

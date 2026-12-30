@@ -41,13 +41,17 @@ def test_classifier_forward_backward(name):
 
 @pytest.mark.parametrize("name", list(LM_REGISTRY))
 def test_adapter_lm(name):
+    torch.manual_seed(0)
     model = get_model({"model": name, "random_backbone": DEC, "n_qubits": 4, "adapter_layers": 2,
                        "gate_init": 0.1})
     ids = torch.randint(0, 50, (2, 6))
     out = model(ids, labels=ids)
     out.loss.backward()
     assert all(a.gate.grad is not None for a in model.adapters)
-    assert model.generate(ids[:, :3], max_new_tokens=3, do_sample=False, pad_token_id=0).shape == (2, 6)
+    # min_new_tokens: DEC's eos is token 0, which a random model emits now and then (~0.3% of
+    # draws end both rows early), so without it the length check was flaky
+    out = model.generate(ids[:, :3], max_new_tokens=3, min_new_tokens=3, do_sample=False, pad_token_id=0)
+    assert out.shape == (2, 6)
 
 
 def test_zero_gate_is_identity():
@@ -317,6 +321,8 @@ def test_tuned_sweep_selects_on_val(tmp_path):
         mine = [t for t in trials if t["label"] == r["label"]]
         assert float(r["val_acc"]) == max(float(t["val_acc"]) for t in mine)
     assert (runs / "quantum_head_n32_s0.pt").exists()
+    assert len(list((runs / "trials").glob("*.json"))) == 6       # every trial's record stays,
+    assert not list((runs / "trials").glob("*.pt"))               # only the chosen weights do
     subprocess.run([sys.executable, "scripts/summarize.py", str(out), "--out", str(tmp_path / "s")],
                    cwd=root, env=env, check=True, capture_output=True)
     assert "best classical" in (tmp_path / "s.md").read_text()
@@ -590,6 +596,15 @@ def test_half_precision_classification_backbone(hf_assets, tmp_path, dtype):
     assert run({**cfg, "model": "logreg_sk"})["selected"] is not None
 
 
+def test_training_subsets_are_nested_across_sizes():
+    import random
+    from data import balanced_subsample
+    labels = [random.Random(1).randint(0, 1) for _ in range(2000)]
+    for seed in range(3):
+        sets = [set(balanced_subsample(labels, n, seed)) for n in (16, 32, 128, 1024)]
+        assert all(a < b for a, b in zip(sets, sets[1:]))
+
+
 def test_all_training_data_with_a_validation_set(hf_assets):
     """n_train: null (all of it) with n_val: the validation set is carved out of the train split."""
     from data import load_classification, train_val_indices
@@ -604,6 +619,19 @@ def test_all_training_data_with_a_validation_set(hf_assets):
     n_all = len(load_classification({**cfg, "n_val": None}, tok)["train"][0])
     d = load_classification(cfg, tok)
     assert len(d["val"][0]) == 10 and len(d["train"][0]) == n_all - 10
+
+
+def test_config_overriding_what_defines_a_model_is_warned_about():
+    import warnings
+    base = {"random_backbone": ENC, "n_qubits": 4, "n_layers": 1}
+    with pytest.warns(UserWarning, match="entangle=True"):
+        get_model({**base, "model": "quantum_noent_head", "entangle": True})
+    with pytest.warns(UserWarning, match="mixer='quantum'"):
+        get_model({**base, "model": "fourier_head", "mixer": "quantum"})
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        get_model({**base, "model": "quantum_head", "entangle": False})  # a variant, not an override
+        get_model({**base, "model": "quantum_noent_head", "entangle": False})
 
 
 def test_missing_model_fails_before_loading_anything():

@@ -16,7 +16,8 @@ Fair tuning (``--tune lr=3e-4,1e-3,3e-3 mixer_lr=1e-3,1e-2``): every model gets
 the same grid, and for each (model, n_train, seed) the combination with the best
 *validation* accuracy is kept (needs ``n_val`` in the config). The eval split is
 never used for selection. All trials go to ``<out>.trials.csv`` so you can check
-how sensitive each model is to its learning rate. Models without mixer weights
+how sensitive each model is to its learning rate. Only the chosen trial's weights
+are kept (``--keep-trial-weights`` keeps them all). Models without mixer weights
 (linear_head, compress_only_head) skip the mixer_lr axis.
 """
 import argparse
@@ -84,10 +85,11 @@ def _score(res):
     return (sel.get("val_acc", -1.0), -loss)
 
 
-def run_tuned(cfg, grid, trials_writer, label):
+def run_tuned(cfg, grid, trials_writer, label, keep_trial_weights=False):
     """Run every grid combination; return the result with the best val accuracy."""
     keys = list(grid)
     best, seen, out_dir, no_mixer, spent = None, set(), cfg.get("output_dir"), False, 0.0
+    trial_weights = []
     for combo in itertools.product(*(grid[k] for k in keys)):
         hp = dict(zip(keys, combo))
         if no_mixer:
@@ -100,6 +102,8 @@ def run_tuned(cfg, grid, trials_writer, label):
             trial["output_dir"] = os.path.join(out_dir, "trials")
         res = run(trial)
         spent += res["train_seconds"]
+        if res.get("weights_path"):
+            trial_weights.append(res["weights_path"])
         if res["params"]["mixer"] == 0:
             no_mixer = True
             hp.pop("mixer_lr", None)
@@ -118,6 +122,11 @@ def run_tuned(cfg, grid, trials_writer, label):
         src = os.path.splitext(best["weights_path"])[0]
         for ext in (".json", ".pt"):
             shutil.copyfile(src + ext, os.path.join(out_dir, stem + ext))
+        best["weights_path"] = os.path.join(out_dir, stem + ".pt")
+        if not keep_trial_weights:  # the chosen weights now live under the canonical name; the
+            for path in trial_weights:  # trial JSONs stay (small), a full sweep's weights would not
+                if os.path.exists(path):
+                    os.remove(path)
     best["tune_seconds"] = round(spent, 2)
     best["n_trials"] = len(seen)
     return best
@@ -215,6 +224,9 @@ def main():
                    help="hyperparameter grid, selected per run on the validation split")
     p.add_argument("--tune-model", nargs="*", default=[], metavar="MODEL:KEY=V1,V2",
                    help="extra grid axes for one model name only, e.g. fourier_l2_head:mixer_l2=1e-4,1e-2")
+    p.add_argument("--keep-trial-weights", action="store_true",
+                   help="keep every tuning trial's weights (default: only the chosen trial's, under the "
+                        "run's own name; trial JSONs are always kept)")
     args = p.parse_args()
     console_safe()
 
@@ -244,7 +256,7 @@ def main():
                                                              "run_name": safe_label(spec)}
                     g = {**grid, **model_grid.get(name, {})}
                     if g and name not in SKLEARN_MODELS:  # sklearn models tune C on val themselves
-                        res = run_tuned(cfg, g, trials, spec)
+                        res = run_tuned(cfg, g, trials, spec, args.keep_trial_weights)
                         trials_f.flush()
                     else:
                         res = run(cfg)

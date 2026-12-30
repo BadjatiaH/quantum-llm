@@ -12,17 +12,33 @@
 #   bash scripts/run_poc.sh 7   # LM-RQ2: regularised / parameter-matched surrogate adapters
 #   bash scripts/run_poc.sh 8   # LM diagnostics: surrogate swapped into the LM, entanglement use
 # SEEDS="0 1 2" bash scripts/run_poc.sh 2   # fewer seeds for a quicker first pass
-# LM_SEEDS / LM_NS do the same for stages 6-8
+# NS, CFG (and LM_SEEDS, LM_NS, LM_CFG for stages 6-8) can be overridden the same way.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 STAGE="${1:-1}"
-CFG=configs/poc_sst2.yaml
+CFG="${CFG:-configs/poc_sst2.yaml}"
 SEEDS="${SEEDS:-0 1 2 3 4 5 6 7 8 9}"   # >= 6 seeds enables the Wilcoxon test
-NS="16 32 64 128 256 1024"
-LM_CFG=configs/poc_lm.yaml
+NS="${NS:-16 32 64 128 256 1024}"
+LM_CFG="${LM_CFG:-configs/poc_lm.yaml}"
 LM_SEEDS="${LM_SEEDS:-0 1 2 3 4}"
 LM_NS="${LM_NS:-8 32 128 512}"         # training blocks of 128 tokens: 1k .. 65k tokens
 mkdir -p results
+
+output_dir() {  # where a config's sweeps save their runs (diagnose.py reads them from there)
+  python -c 'import sys, yaml; print(yaml.safe_load(open(sys.argv[1])).get("output_dir") or "")' "$1"
+}
+ends() {  # first, middle and last of a list of sizes
+  local a=($1); local k=${#a[@]}
+  printf "%s\n" "${a[0]}" "${a[$((k / 2))]}" "${a[$((k - 1))]}" | awk '!seen[$0]++' | tr '\n' ' '
+}
+middle() { local a=($1); echo "${a[$((${#a[@]} / 2))]}"; }
+runs_of() {  # saved run JSONs of model $1 at sizes $2 in directory $3
+  local n f
+  for n in $2; do
+    for f in "$3/$1_n${n}_s"*.json; do [[ -e "$f" ]] && echo "$f"; done
+  done
+  return 0
+}
 
 # RQ1 opponents: IonQ-style baselines on the full embedding, generic heads, and the
 # exact-function-class Fourier surrogate (+ its separable / ablation variants).
@@ -69,11 +85,11 @@ case "$STAGE" in
       python scripts/summarize.py results/mechanism.csv --out results/mechanism ;;
   4)  # Includes the Fourier surrogate: can a classical model in the circuit's exact basis,
       # fitted to the trained circuit (oracle) or to the training points only (data), replace it?
-      python scripts/diagnose.py run runs/poc_sst2/quantum_head_n16_s*.json \
-                                     runs/poc_sst2/quantum_head_n128_s*.json \
-                                     runs/poc_sst2/quantum_head_n1024_s*.json \
-                                     runs/poc_sst2/quantum_noent_head_n128_s*.json \
-        --out results/diagnostics.json
+      # Runs of stage 2 at the smallest, middle and largest n_train.
+      RUNS=$(output_dir "$CFG")
+      mapfile -t FILES < <(runs_of quantum_head "$(ends "$NS")" "$RUNS"; runs_of quantum_noent_head "$(middle "$NS")" "$RUNS")
+      [[ ${#FILES[@]} -gt 0 ]] || { echo "no saved quantum_head runs in '$RUNS': run stage 2 first"; exit 1; }
+      python scripts/diagnose.py run "${FILES[@]}" --out results/diagnostics.json
       python scripts/diagnose.py scan --qubits 2 4 6 8 10 12 --layers 1 2 4 --out results/grad_scan.csv ;;
   5)  # RQ2 (needs stage 2): pooled with results/main.csv so quantum runs are reused.
       # quantum_head@n_layers=4 doubles the circuit's parameters: a Caro-style check of
@@ -89,9 +105,10 @@ case "$STAGE" in
         --models $LM_RQ2_MODELS "quantum_adapter_lm@n_layers=4" --n-train $LM_NS --seeds $LM_SEEDS \
         --out results/lm_rq2.csv
       python scripts/summarize.py results/lm_main.csv results/lm_rq2.csv --out results/lm_rq2 ;;
-  8)  python scripts/diagnose.py run runs/poc_lm/quantum_adapter_lm_n8_s*.json \
-                                     runs/poc_lm/quantum_adapter_lm_n512_s*.json \
-                                     runs/poc_lm/quantum_noent_adapter_lm_n512_s*.json \
-        --out results/lm_diagnostics.json ;;
+  8)  RUNS=$(output_dir "$LM_CFG")
+      LAST="${LM_NS##* }"
+      mapfile -t FILES < <(runs_of quantum_adapter_lm "$(ends "$LM_NS")" "$RUNS"; runs_of quantum_noent_adapter_lm "$LAST" "$RUNS")
+      [[ ${#FILES[@]} -gt 0 ]] || { echo "no saved quantum_adapter_lm runs in '$RUNS': run stage 6 first"; exit 1; }
+      python scripts/diagnose.py run "${FILES[@]}" --out results/lm_diagnostics.json ;;
   *)  echo "usage: $0 {0|1|2|3|4|5|6|7|8}"; exit 1 ;;
 esac

@@ -112,16 +112,16 @@ def analyze_run(json_path, max_points=2000):
     data = load_classification(config, tokenizer)
     set_seed(config.get("seed", 0))  # same init as training (matters for random test backbones)
     model = get_model(config).to(device)
-    missing, unexpected = model.load_state_dict(torch.load(weights_path, weights_only=True), strict=False)
-    missing = [m for m in missing if not m.startswith("backbone.")]
-    if missing or unexpected:
-        raise RuntimeError(f"weights mismatch: missing={missing} unexpected={unexpected}")
+    model.load_trained_state(torch.load(weights_path, weights_only=True))
     model.eval()
     config = {**config, **model.config}
     if not hasattr(model, "mixer") or not hasattr(model.mixer, "qnode"):
         raise SystemExit("diagnose run: this model has no quantum mixer")
 
-    feats = get_features(model, data, config, device)["eval"][:max_points].to(device)
+    # the embedding cache holds frozen-backbone features; a fine-tuned backbone must re-encode
+    all_feats = get_features(model, data, {**config, "use_cache": config.get("use_cache", True)
+                                           and model.backbone_frozen}, device)
+    feats = all_feats["eval"][:max_points].to(device)
     with torch.no_grad():
         angles = model.compress(feats).float().cpu()
         outs, stats = circuit_stats(model.mixer, config, angles)
@@ -129,8 +129,7 @@ def analyze_run(json_path, max_points=2000):
         contrib = W.abs().sum(0) * outs.std(0)
         contrib = contrib / contrib.sum().clamp(min=1e-12)
 
-    surrogate = fourier_surrogate(model, config, feats, get_features(model, data, config, device)["train"],
-                                  data["eval"][2][:max_points], device)
+    surrogate = fourier_surrogate(model, config, feats, all_feats["train"], data["eval"][2][:max_points], device)
     report = {
         "run": json_path,
         "eval_acc": (result.get("selected") or result["final"])["eval_acc"],
@@ -241,7 +240,7 @@ def analyze_lm_run(json_path, max_tokens=2048, max_fit_tokens=8192, seed=0):
     blocks = load_lm_blocks(config, tokenizer)
     set_seed(config.get("seed", 0))
     model = get_model(config).to(device)
-    model.adapters.load_state_dict(torch.load(os.path.splitext(json_path)[0] + ".pt", weights_only=True))
+    model.load_trained_state(torch.load(os.path.splitext(json_path)[0] + ".pt", weights_only=True))
     model.eval()
     config = {**config, **model.config}
     if not all(hasattr(a, "mixer") and hasattr(a.mixer, "qnode") for a in model.adapters):

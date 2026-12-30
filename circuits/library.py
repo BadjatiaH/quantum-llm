@@ -21,7 +21,9 @@ def _angle(inputs, i):
 
 
 def _cz_ring(n):
-    for i in range(n):
+    # Each edge once: for n = 2 the "ring" 0-1-0 would apply CZ(0,1) twice, and
+    # CZ is symmetric and self-inverse, so the pair cancels to the identity.
+    for i in range(n if n > 2 else n - 1):
         qml.CZ(wires=[i, (i + 1) % n])
 
 

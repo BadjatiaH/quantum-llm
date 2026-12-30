@@ -15,9 +15,12 @@ from torch import nn
 
 from models.backbone import freeze, hidden_size, load_backbone, pool
 from models.quantum_layers import Compressor, build_mixer, mixer_penalty
+from models.state import TrainedStateMixin
 
 
-class _FrozenEncoderClassifier(nn.Module):
+class _FrozenEncoderClassifier(TrainedStateMixin, nn.Module):
+    frozen_prefix = "backbone."
+
     def __init__(self, n_classes, config):
         super().__init__()
         self.config = config

@@ -375,15 +375,38 @@ def test_adapters_under_half_precision_backbone(name):
     assert model.adapters[0].gate.grad is not None
 
 
-def test_finite_shots_still_trainable():
+@pytest.mark.parametrize("cfg", [{"shots": 500}, {"diff_method": "parameter-shift"},
+                                 {"device": "lightning.qubit"}], ids=["shots", "param-shift", "lightning"])
+def test_non_backprop_paths_train_through_trainable_inputs(cfg):
+    """In the model the angles come from the trainable compressor, so the broadcast
+    inputs need gradients too (parameter-shift alone refuses broadcast tapes)."""
     import warnings
-    qnode, shapes = get_circuit({"circuit": "qbnet_circuit", "n_qubits": 3, "n_layers": 1, "shots": 500})
+    if cfg.get("device") == "lightning.qubit":
+        pytest.importorskip("pennylane_lightning")
+    qnode, shapes = get_circuit({"circuit": "qbnet_circuit", "n_qubits": 3, "n_layers": 1, **cfg})
     w = {k: torch.rand(s, requires_grad=True) for k, s in shapes.items()}
+    x = torch.rand(4, 3, requires_grad=True)
     with warnings.catch_warnings():
         warnings.simplefilter("error", DeprecationWarning)
-        out = torch.stack(list(qnode(torch.rand(4, 3), **w)), -1)
+        out = torch.stack(list(qnode(x, **w)), -1)
+    assert out.shape == (4, 3)
     out.sum().backward()
-    assert w["weights"].grad.abs().sum() > 0
+    assert w["weights"].grad.abs().sum() > 0 and x.grad.abs().sum() > 0
+    if "shots" not in cfg:  # exact methods agree with backprop
+        ref_qnode, _ = get_circuit({"circuit": "qbnet_circuit", "n_qubits": 3, "n_layers": 1})
+        x2, w2 = x.detach().clone().requires_grad_(), {k: v.detach().clone().requires_grad_() for k, v in w.items()}
+        torch.stack(list(ref_qnode(x2, **w2)), -1).sum().backward()
+        assert torch.allclose(x.grad, x2.grad, atol=1e-4) and torch.allclose(w["weights"].grad, w2["weights"].grad,
+                                                                            atol=1e-4)
+
+
+def test_quantum_head_trains_with_finite_shots():
+    model = get_model({"model": "quantum_head", "random_backbone": ENC, "n_qubits": 2, "n_layers": 1,
+                       "circuit": "qbnet_circuit", "device": "default.qubit", "shots": 200})
+    feats = torch.randn(3, 32)
+    loss = torch.nn.functional.cross_entropy(model.head(feats), torch.tensor([0, 1, 0]))
+    loss.backward()
+    assert model.compress.net[1].weight.grad.abs().sum() > 0 and model.mixer.weights["weights"].grad is not None
 
 
 # ---------------------------------------------------------------------------
@@ -513,3 +536,84 @@ def test_summarize_matches_surrogate_function_class(tmp_path):
     assert "[`fourier_head`]" in rq1["| `quantum_head`"]                       # not the 4-qubit one, though it scores higher
     assert "[`fourier_head@n_qubits=4`]" in rq1["| `quantum_head@n_qubits=4`"]
     assert rq1["| `quantum_head@circuit=reupload_circuit`"].startswith("–")     # degree 2: no surrogate in the CSV
+
+
+def test_resume_migrates_an_older_csv_header(tmp_path):
+    import csv
+    import subprocess
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    out = tmp_path / "r.csv"
+    old_fields = ["label", "model", "n_train", "seed", "trainable", "quantum", "mixer", "hp", "sel_acc",
+                  "train_seconds", "retired_column"]  # an older version wrote other columns
+    with open(out, "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=old_fields)
+        w.writeheader()
+        w.writerow({"label": "linear_head", "model": "linear_head", "n_train": 16, "seed": 0, "trainable": 66,
+                    "quantum": 0, "mixer": 0, "hp": "", "sel_acc": 0.5, "train_seconds": 1, "retired_column": 7})
+    subprocess.run([sys.executable, "scripts/low_data_sweep.py", "--config", "configs/smoke_test.yaml",
+                    "--set", "epochs=1", "output_dir=null", "--resume", "--models", "linear_head",
+                    "compress_only_head", "--n-train", "16", "--seeds", "0", "--out", str(out)],
+                   cwd=root, check=True, capture_output=True)
+    rows = list(csv.DictReader(open(out)))
+    assert [r["label"] for r in rows] == ["linear_head", "compress_only_head"]  # done row kept, not rerun
+    assert all(r["n_train"] == "16" and r["seed"] == "0" for r in rows) and float(rows[1]["sel_acc"]) > 0
+    assert "retired_column" not in rows[0] and rows[0]["sel_acc"] == "0.5"
+
+
+def test_two_qubit_qufex_still_entangles():
+    torch.manual_seed(0)
+    _, shapes = get_circuit({"circuit": "qufex_circuit", "n_qubits": 2, "n_layers": 2, "device": "torch"})
+    w = {k: torch.rand(s) * 6 for k, s in sorted(shapes.items())}
+    x = torch.rand(5, 2) * 3
+    out = [torch.stack(get_circuit({"circuit": "qufex_circuit", "n_qubits": 2, "n_layers": 2, "entangle": e,
+                                    "device": "torch"})[0](x, **w), -1) for e in (True, False)]
+    assert not torch.allclose(out[0], out[1], atol=1e-4)
+
+
+@pytest.mark.parametrize("cfg", [
+    {"model": "quantum_head", "random_backbone": ENC},
+    {"model": "quantum_adapter_lm", "random_backbone": DEC}], ids=["classifier", "lm"])
+def test_trained_state_includes_unfrozen_blocks(cfg):
+    cfg = {**cfg, "n_qubits": 4, "device": "torch", "unfreeze_last_n": 1, "gate_init": 0.1}
+    torch.manual_seed(0)
+    a = get_model(cfg)
+    with torch.no_grad():  # move every trained weight away from its initial value
+        for p in a.parameters():
+            if p.requires_grad:
+                p.add_(torch.randn_like(p) * 0.1)
+    state = a.trained_state()
+    prefix = "backbone." if "head" in cfg["model"] else "lm."
+    assert any(k.startswith(prefix) for k in state)                    # the unfrozen block is saved...
+    assert len(state) < len(a.state_dict())                              # ...the frozen rest is not
+    torch.manual_seed(0)
+    b = get_model(cfg)
+    b.load_trained_state(state)
+    a.eval(), b.eval()
+    ids = torch.randint(0, 50, (2, 6))
+    out = (lambda m: m(ids, torch.ones_like(ids))) if "head" in cfg["model"] else (lambda m: m(ids).logits)
+    assert torch.allclose(out(a), out(b), atol=1e-6)
+    with pytest.raises(RuntimeError):                                    # a trained weight missing -> refuse
+        b.load_trained_state({k: v for k, v in state.items() if not k.startswith(prefix)})
+
+
+def test_lm_selected_checkpoint_reproduces_selected_loss(tmp_path):
+    from torch.utils.data import DataLoader, TensorDataset
+    from data import load_lm_blocks
+    from train_lm import mean_loss, run
+    from utils import set_seed
+    cfg = {"model": "quantum_adapter_lm", "random_backbone": DEC, "synthetic": {"vocab_size": 50, "n_eval": 4},
+           "block_size": 8, "n_train": 8, "n_val": 4, "n_qubits": 4, "device": "torch", "unfreeze_last_n": 1,
+           "steps": 6, "eval_every": 2, "lr": 0.01, "gate_init": 0.1, "output_dir": str(tmp_path), "verbose": False}
+    res = run(dict(cfg))
+    set_seed(0)
+    model = get_model(cfg)
+    model.load_trained_state(torch.load(res["weights_path"], weights_only=True))
+    loss = mean_loss(model, DataLoader(TensorDataset(load_lm_blocks(cfg)["eval"]), batch_size=8), "cpu")
+    assert loss == pytest.approx(res["selected"]["eval_loss"], abs=1e-6)
+
+
+def test_adapter_only_checkpoints_still_load():
+    cfg = {"model": "quantum_adapter_lm", "random_backbone": DEC, "n_qubits": 4, "device": "torch"}
+    a, b = get_model(cfg), get_model(cfg)
+    b.load_trained_state({k: v for k, v in a.adapters.state_dict().items()})  # earlier format: adapters only
+    assert all(torch.equal(x, y) for x, y in zip(a.adapters.parameters(), b.adapters.parameters()))

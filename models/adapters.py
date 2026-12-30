@@ -13,9 +13,10 @@ from torch import nn
 
 from models.backbone import freeze, hidden_size, load_backbone, transformer_blocks
 from models.quantum_layers import BottleneckAdapter, QuantumBottleneck, mixer_penalty
+from models.state import TrainedStateMixin
 
 
-class AdapterLM(nn.Module):
+class AdapterLM(TrainedStateMixin, nn.Module):
     """Frozen causal LM + residual adapters after its last ``adapter_layers`` blocks.
 
     Config: ``mixer`` (quantum | mlp | linear | fourier | identity) for the
@@ -70,8 +71,10 @@ class AdapterLM(nn.Module):
         terms = [t for t in terms if t is not None]
         return sum(terms) if terms else None
 
-    def adapter_state(self):
-        return {k: v.detach().cpu().clone() for k, v in self.adapters.state_dict().items()}
+    def load_trained_state(self, state):
+        if state and not any(k.startswith(("adapters.", "lm.")) for k in state):
+            state = {f"adapters.{k}": v for k, v in state.items()}  # adapter-only files of earlier versions
+        super().load_trained_state(state)
 
     def remove_hooks(self):
         for h in self._hooks:

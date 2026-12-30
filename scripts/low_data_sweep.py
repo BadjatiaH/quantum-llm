@@ -23,6 +23,7 @@ import argparse
 import copy
 import csv
 import itertools
+import math
 import os
 import re
 import shutil
@@ -73,11 +74,14 @@ def parse_tune(items):
 
 
 def _score(res):
-    """Higher is better: validation accuracy (classification) or -validation loss (LM)."""
+    """Higher is better: validation accuracy (classification) or -validation loss (LM).
+    A run without a usable validation score (none selected, or NaN) ranks last."""
+    sel = res["selected"] or {}
+    loss = sel.get("val_loss", math.inf)
+    loss = math.inf if loss is None or math.isnan(loss) else loss
     if res.get("task") == "lm":
-        return (-(res["selected"] or {"val_loss": float("inf")})["val_loss"],)
-    sel = res["selected"] or {"val_acc": -1.0, "val_loss": 0.0}
-    return (sel["val_acc"], -sel["val_loss"])
+        return (-loss,)
+    return (sel.get("val_acc", -1.0), -loss)
 
 
 def run_tuned(cfg, grid, trials_writer, label):
@@ -160,6 +164,43 @@ def make_row(spec, name, n, seed, res):
     return row
 
 
+FIELDS = ["label", "model", "circuit", "n_qubits", "n_layers", "degree", "entangle", "n_train", "seed",
+          "trainable", "quantum", "mixer", "hp", "sel_acc", "val_acc", "sel_step", "final_acc",
+          "best_acc", "sel_train_acc", "final_train_acc", "train_seconds", "tune_seconds",
+          # LM adapters (mean token cross-entropy, nats; perplexity = exp)
+          "sel_loss", "val_loss", "sel_train_loss", "final_loss", "base_loss", "train_tokens"]
+TRIAL_FIELDS = ["label", "n_train", "seed", "hp", "val_acc", "sel_acc", "final_acc", "val_loss", "sel_loss",
+                "final_loss"]
+
+
+def open_csv(path, fields, resume):
+    """Open ``path`` to append rows with ``fields``; return (file, writer, existing rows).
+
+    Without ``resume`` the file is started afresh. With it, the existing rows are
+    kept, and a file written with another column set (by an older version of this
+    script) is first rewritten with ``fields``, so appended rows line up with the
+    header instead of shifting every column."""
+    rows = []
+    if resume and os.path.exists(path):
+        with open(path, newline="") as f:
+            reader = csv.DictReader(f)
+            rows = list(reader)
+            header = reader.fieldnames or []
+        if header != fields:
+            dropped = [k for k in header if k not in fields]
+            if dropped:
+                print(f"warning: {path}: dropping columns no longer written: {dropped}")
+            with open(path, "w", newline="") as f:
+                w = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
+                w.writeheader()
+                w.writerows(rows)
+    f = open(path, "a" if resume and os.path.exists(path) else "w", newline="")
+    writer = csv.DictWriter(f, fieldnames=fields)
+    if f.tell() == 0:
+        writer.writeheader()
+    return f, writer, rows
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--config", required=True)
@@ -185,28 +226,12 @@ def main():
     if (grid or model_grid) and not base.get("n_val"):
         raise SystemExit("--tune needs a validation split: set n_val in the config")
     os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
-    fields = ["label", "model", "circuit", "n_qubits", "n_layers", "degree", "entangle", "n_train", "seed",
-              "trainable", "quantum", "mixer", "hp", "sel_acc", "val_acc", "sel_step", "final_acc",
-              "best_acc", "sel_train_acc", "final_train_acc", "train_seconds", "tune_seconds",
-              # LM adapters (mean token cross-entropy, nats; perplexity = exp)
-              "sel_loss", "val_loss", "sel_train_loss", "final_loss", "base_loss", "train_tokens"]
     trials_path = os.path.splitext(args.out)[0] + ".trials.csv"
-    trials_f = open(trials_path, "a" if args.resume and os.path.exists(trials_path) else "w", newline="")
-    trials = csv.DictWriter(trials_f, fieldnames=["label", "n_train", "seed", "hp", "val_acc", "sel_acc",
-                                                  "final_acc", "val_loss", "sel_loss", "final_loss"])
-    if trials_f.tell() == 0:
-        trials.writeheader()
+    trials_f, trials, _ = open_csv(trials_path, TRIAL_FIELDS, args.resume)
+    f, writer, old_rows = open_csv(args.out, FIELDS, args.resume)
+    done = {(r["label"], int(r["n_train"]), int(r["seed"])) for r in old_rows}
 
-    done = set()
-    if args.resume and os.path.exists(args.out):
-        with open(args.out) as f:
-            done = {(r["label"], int(r["n_train"]), int(r["seed"])) for r in csv.DictReader(f)}
-    mode = "a" if done else "w"
-
-    with open(args.out, mode, newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=fields)
-        if not done:
-            writer.writeheader()
+    with f:
         for n in args.n_train:
             for seed in args.seeds:
                 for spec in args.models:

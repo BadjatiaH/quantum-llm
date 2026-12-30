@@ -34,7 +34,7 @@ def make_device(n_qubits, device="default.qubit", shots=None):
         torch              built-in PyTorch statevector sim (circuits/torch_sim.py):
                            exact, backprop, runs on the GPU; not a PennyLane device
         default.qubit      exact statevector sim, supports backprop (default)
-        lightning.qubit    faster C++ sim, use diff_method='adjoint'
+        lightning.qubit    faster C++ sim (diff_method defaults to 'adjoint')
         ionq.simulator     IonQ cloud sim (pip install pennylane-ionq, set IONQ_API_KEY)
         ionq.qpu           IonQ hardware   (needs shots, diff_method='parameter-shift')
     """
@@ -67,9 +67,7 @@ def get_circuit(config, measure="expval"):
     if measure == "state":
         diff_method = "backprop"  # diagnostics only: exact state on default.qubit
     else:
-        diff_method = config.get("diff_method") or (
-            "backprop" if device == "default.qubit" and shots is None else "parameter-shift"
-        )
+        diff_method = config.get("diff_method") or default_diff_method(device, shots)
 
     if measure == "state":
         def circuit(inputs, **weights):
@@ -87,7 +85,22 @@ def get_circuit(config, measure="expval"):
     else:
         qnode = qml.QNode(circuit, make_device(n_qubits, dev_name, shots), interface="torch",
                           diff_method=diff_method)
+    if diff_method != "backprop":
+        # The batch is broadcast over the input angles, and those are trainable (they come
+        # from the compressor). Parameter-shift cannot differentiate broadcast tapes w.r.t.
+        # broadcast parameters, so split the batch into one tape per sample first.
+        qnode = qml.transforms.broadcast_expand(qnode)
     return qnode, weight_shapes
+
+
+def default_diff_method(device, shots=None):
+    """backprop for exact default.qubit, adjoint for exact lightning devices, else
+    parameter-shift (finite shots, IonQ simulator / hardware)."""
+    if shots is None and device == "default.qubit":
+        return "backprop"
+    if shots is None and device.startswith("lightning."):
+        return "adjoint"
+    return "parameter-shift"
 
 
 def max_frequency(config):

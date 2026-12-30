@@ -43,6 +43,7 @@ def perplexity(model, loader, device):
 
 
 def run(config):
+    config = dict(config)
     set_seed(config.get("seed", 0))
     device = pick_device(config)
     tokenizer = None
@@ -75,6 +76,8 @@ def run(config):
     opt = torch.optim.AdamW(param_groups(model, config.get("lr", 1e-3), mixer_lr(config),
                                          config.get("weight_decay", 0.0)))
     total = config.get("steps") or config.get("max_steps", 200)
+    if total < 1:
+        raise ValueError("steps must be >= 1 (the base model's loss is reported as `base` in every run)")
     eval_every = config.get("eval_every") or max(1, total // 10)
     history, best, selected, selected_state = [], {"loss": float("inf")}, None, None
     step, t0 = 0, time.time()
@@ -97,10 +100,11 @@ def run(config):
             history.append(m)
             if m["eval_loss"] < best["loss"]:
                 best = {"loss": m["eval_loss"], "step": step}
-            if "val_loss" in m and (selected is None or m["val_loss"] <= selected["val_loss"]):
+            if "val_loss" in m and not math.isnan(m["val_loss"]) and (
+                    selected is None or m["val_loss"] <= selected["val_loss"]):
                 selected = {"step": step, "val_loss": m["val_loss"], "eval_loss": m["eval_loss"],
                             "train_loss": m["train_loss"]}
-                selected_state = model.adapter_state()
+                selected_state = model.trained_state()
             if verbose:
                 v = f"  val {m['val_loss']:.4f}" if "val_loss" in m else ""
                 print(f"step {step:5d}  train {m['train_loss']:.4f}{v}  eval {m['eval_loss']:.4f} "
@@ -110,8 +114,9 @@ def run(config):
                 break
 
     if selected_state is not None:  # report and save the best-validation checkpoint
-        model.adapters.load_state_dict(selected_state)
+        model.load_trained_state(selected_state)
 
+    model.eval()
     sample = None
     if tokenizer is not None and config.get("prompt"):
         enc = tokenizer(config["prompt"], return_tensors="pt").to(device)
@@ -129,7 +134,7 @@ def run(config):
         stem = f"{config.get('run_name', config['model'])}_n{config.get('n_train')}_s{config.get('seed', 0)}"
         save_json(result, os.path.join(config["output_dir"], stem + ".json"))
         result["weights_path"] = os.path.join(config["output_dir"], stem + ".pt")
-        torch.save(selected_state or model.adapter_state(), result["weights_path"])
+        torch.save(selected_state or model.trained_state(), result["weights_path"])
     return result
 
 

@@ -19,6 +19,7 @@ is kept only for reference: it is optimistically biased.
 """
 import hashlib
 import json
+import math
 import os
 import time
 
@@ -76,10 +77,6 @@ def evaluate(fn, loader, device):
     return {"acc": correct / total, "loss": loss_sum / total}
 
 
-def _head_state(model):
-    return {k: v.detach().cpu().clone() for k, v in model.state_dict().items() if not k.startswith("backbone.")}
-
-
 def run_sklearn(config):
     """IonQ-style classical baselines: scikit-learn on the full frozen embedding.
     C is chosen on the validation split (``sk_C_grid``); without one, ``sk_C``."""
@@ -133,6 +130,7 @@ def run_sklearn(config):
 
 
 def run(config):
+    config = dict(config)  # never modify the caller's config (the sweep reuses it)
     if config.get("model") in SKLEARN_MODELS:
         return run_sklearn(config)
     set_seed(config.get("seed", 0))
@@ -192,10 +190,13 @@ def run(config):
             history.append(metrics)
             if metrics["eval_acc"] > best["acc"]:
                 best = {"acc": metrics["eval_acc"], "step": step}
-            if "val" in splits and (selected is None or metrics["val_acc"] >= selected["val_acc"]):
+            # best val accuracy; ties (common with a few hundred val examples) go to the lower val loss
+            if "val" in splits and not math.isnan(metrics["val_loss"]) and (
+                    selected is None or (metrics["val_acc"], -metrics["val_loss"]) >
+                    (selected["val_acc"], -selected["val_loss"])):
                 selected = {"step": step, "val_acc": metrics["val_acc"], "val_loss": metrics["val_loss"],
                             "eval_acc": metrics["eval_acc"], "train_acc": metrics["train_acc"]}
-                selected_state = _head_state(model)
+                selected_state = model.trained_state()
             if config.get("verbose", True):
                 v = f"  val_acc {metrics['val_acc']:.3f}" if "val" in splits else ""
                 print(f"[{config['model']}] step {step:5d}  train_acc {metrics['train_acc']:.3f}{v}  "
@@ -210,9 +211,9 @@ def run(config):
     if out_dir:
         stem = f"{config.get('run_name', config['model'])}_n{config.get('n_train')}_s{config.get('seed', 0)}"
         save_json(result, os.path.join(out_dir, stem + ".json"))
-        # Save only the trained (non-backbone) weights; diagnose.py reloads them.
-        # With a validation set these are the selected (best-val) checkpoint.
-        torch.save(selected_state or _head_state(model), os.path.join(out_dir, stem + ".pt"))
+        # Save only the trained weights (head, plus unfrozen backbone blocks); diagnose.py
+        # reloads them. With a validation set these are the selected (best-val) checkpoint.
+        torch.save(selected_state or model.trained_state(), os.path.join(out_dir, stem + ".pt"))
         result["weights_path"] = os.path.join(out_dir, stem + ".pt")
     return result
 

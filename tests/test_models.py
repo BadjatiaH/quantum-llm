@@ -392,6 +392,17 @@ def test_restart_reinitialises_only_the_trained_part():
     lm0, lm1 = (build("mlp_adapter_lm", DEC, adapter_layers=1, **kw) for kw in ({}, {"restart": 1}))
     assert same(lm0.lm.state_dict(), lm1.lm.state_dict())
     assert not same(lm0.adapters.state_dict(), lm1.adapters.state_dict())
+    # a restart's stream is none of the default streams of other seeds (a pretrained backbone
+    # draws no random numbers, so the head of seed s starts from torch.manual_seed(s)'s stream)
+    from models.backbone import seed_trained_part
+    draws = {}
+    for seed in range(20):
+        torch.manual_seed(seed)
+        draws[("default", seed)] = tuple(torch.rand(4).tolist())
+        for restart in (1, 2, 3):
+            seed_trained_part({"seed": seed, "restart": restart})
+            draws[(restart, seed)] = tuple(torch.rand(4).tolist())
+    assert len(set(draws.values())) == len(draws)
 
 
 def test_disjoint_val_split():

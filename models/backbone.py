@@ -1,4 +1,6 @@
 """Loading open-source Hugging Face backbones, pooling, and freezing."""
+import hashlib
+
 import torch
 from torch import nn
 from transformers import AutoConfig, AutoModel, AutoModelForCausalLM, AutoTokenizer
@@ -61,7 +63,10 @@ def seed_trained_part(config):
     cached embeddings stay valid) are unchanged. ``restart: 0`` changes nothing."""
     restart = int(config.get("restart", 0) or 0)
     if restart:
-        torch.manual_seed(int(config.get("seed", 0)) * 1_000_003 + restart)
+        # hashed, not seed * c + restart: that made seed 0's restarts 1 and 2 the default
+        # streams of seeds 1 and 2, so their heads started from the same weights
+        key = f"restart/{int(config.get('seed', 0))}/{restart}".encode()
+        torch.manual_seed(int.from_bytes(hashlib.sha256(key).digest()[:8], "little") >> 1)
 
 
 def freeze(model, unfreeze_last_n=0):

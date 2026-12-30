@@ -363,7 +363,7 @@ def main():
 
     def best_of(cands, match=False):
         """opponent(q, n): the best of ``cands`` at n; with ``match``, only those with
-        the same function class as q (same qubits, Fourier degree and angle_norm)."""
+        the same function class as q (same qubits, Fourier degree, angle_norm and cross-qubit terms)."""
         cands = [c for c in cands if c in classical]
 
         def opponent(q, n):

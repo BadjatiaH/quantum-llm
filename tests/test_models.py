@@ -617,3 +617,28 @@ def test_adapter_only_checkpoints_still_load():
     a, b = get_model(cfg), get_model(cfg)
     b.load_trained_state({k: v for k, v in a.adapters.state_dict().items()})  # earlier format: adapters only
     assert all(torch.equal(x, y) for x, y in zip(a.adapters.parameters(), b.adapters.parameters()))
+
+
+def test_scripts_run_on_a_windows_console(tmp_path):
+    """cp1252 stdout (Windows + Git Bash or a redirect) and no open() without an encoding
+    in our code (Windows' default text encoding is not UTF-8)."""
+    import csv
+    import subprocess
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    env = {**os.environ, "PYTHONIOENCODING": "cp1252"}
+    flags = [sys.executable, "-X", "warn_default_encoding", "-W", "always::EncodingWarning"]
+    out = tmp_path / "s.csv"
+    runs = [["scripts/low_data_sweep.py", "--config", "configs/smoke_test.yaml", "--set", "epochs=1",
+             f"output_dir={tmp_path / 'runs'}", "--models", "quantum_head", "linear_head", "--n-train", "16",
+             "--seeds", "0", "1", "--out", str(out)],
+            ["scripts/summarize.py", str(out), "--out", str(tmp_path / "sum")],
+            ["scripts/diagnose.py", "run", str(tmp_path / "runs" / "quantum_head_n16_s0.json"),
+             "--out", str(tmp_path / "d.json")]]
+    for args in runs:
+        p = subprocess.run(flags + args, cwd=root, env=env, capture_output=True, text=True, encoding="cp1252",
+                           errors="replace")
+        assert p.returncode == 0, p.stderr[-2000:]
+        ours = [line for line in p.stderr.splitlines() if "EncodingWarning" in line and root in line]
+        assert not ours, ours
+    assert "Δ" in open(tmp_path / "sum.md", encoding="utf-8").read()
+    assert list(csv.DictReader(open(out, encoding="utf-8")))[0]["label"] == "quantum_head"

@@ -36,7 +36,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from circuits import max_frequency  # noqa: E402
 from models import LM_REGISTRY, SKLEARN_MODELS  # noqa: E402
 from train_classifier import run as run_classifier  # noqa: E402
-from utils import load_config  # noqa: E402
+from utils import console_safe, load_config  # noqa: E402
 
 DEFAULT_MODELS = ["linear_head", "mlp_head", "mlp_matched_head", "fourier_head", "fourier_sep_head",
                   "compress_only_head", "quantum_noent_head", "quantum_head"]
@@ -182,7 +182,7 @@ def open_csv(path, fields, resume):
     header instead of shifting every column."""
     rows = []
     if resume and os.path.exists(path):
-        with open(path, newline="") as f:
+        with open(path, newline="", encoding="utf-8") as f:
             reader = csv.DictReader(f)
             rows = list(reader)
             header = reader.fieldnames or []
@@ -190,11 +190,11 @@ def open_csv(path, fields, resume):
             dropped = [k for k in header if k not in fields]
             if dropped:
                 print(f"warning: {path}: dropping columns no longer written: {dropped}")
-            with open(path, "w", newline="") as f:
+            with open(path, "w", newline="", encoding="utf-8") as f:
                 w = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
                 w.writeheader()
                 w.writerows(rows)
-    f = open(path, "a" if resume and os.path.exists(path) else "w", newline="")
+    f = open(path, "a" if resume and os.path.exists(path) else "w", newline="", encoding="utf-8")
     writer = csv.DictWriter(f, fieldnames=fields)
     if f.tell() == 0:
         writer.writeheader()
@@ -215,6 +215,7 @@ def main():
     p.add_argument("--tune-model", nargs="*", default=[], metavar="MODEL:KEY=V1,V2",
                    help="extra grid axes for one model name only, e.g. fourier_l2_head:mixer_l2=1e-4,1e-2")
     args = p.parse_args()
+    console_safe()
 
     base = load_config(args.config, args.set)
     base["verbose"] = False

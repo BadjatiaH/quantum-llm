@@ -56,6 +56,12 @@ import torch
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from circuits import get_circuit  # noqa: E402
+from utils import console_safe, save_json  # noqa: E402
+
+
+def load_json(path):
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
 
 
 # ---------------------------------------------------------------------------
@@ -100,7 +106,7 @@ def analyze_run(json_path, max_points=2000):
     from train_classifier import get_features
     from utils import pick_device, set_seed
 
-    result = json.load(open(json_path))
+    result = load_json(json_path)
     config = result["config"]
     weights_path = os.path.splitext(json_path)[0] + ".pt"
     device = pick_device(config)
@@ -230,7 +236,7 @@ def analyze_lm_run(json_path, max_tokens=2048, max_fit_tokens=8192, seed=0):
     from train_lm import mean_loss
     from utils import pick_device, set_seed
 
-    result = json.load(open(json_path))
+    result = load_json(json_path)
     config = result["config"]
     device = pick_device(config)
     tokenizer = None
@@ -329,7 +335,7 @@ def scan(args):
                 rows.append({"circuit": c, "n_layers": L, "n_qubits": n, "grad_var": v})
                 print(f"{c:22s} L={L} n={n:2d}  mean Var[dC/dtheta] = {v:.3e}")
     os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
-    with open(args.out, "w", newline="") as f:
+    with open(args.out, "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=list(rows[0]))
         w.writeheader()
         w.writerows(rows)
@@ -367,17 +373,17 @@ def main():
     s.add_argument("--device", default="torch", help="torch (built-in, fast) or a PennyLane device")
     s.add_argument("--out", default="results/grad_scan.csv")
     args = p.parse_args()
+    console_safe()
 
     if args.cmd == "scan":
         scan(args)
         return
-    reports = [analyze_lm_run(j) if json.load(open(j)).get("task") == "lm" else analyze_run(j)
-               for j in args.json]
+    reports = [analyze_lm_run(j) if load_json(j).get("task") == "lm" else analyze_run(j) for j in args.json]
     for rep in reports:
         print(json.dumps(rep, indent=2))
     if args.out:
         os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
-        json.dump(reports, open(args.out, "w"), indent=2)
+        save_json(reports, args.out)
 
 
 if __name__ == "__main__":

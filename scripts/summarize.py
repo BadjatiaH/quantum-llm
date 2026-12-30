@@ -30,9 +30,18 @@ of ``fourier_head`` and so on.
 import argparse
 import csv
 import math
+import sys
 from collections import Counter, defaultdict
 
 import numpy as np
+
+
+def console_safe():  # same as utils.console_safe, without importing torch
+    """Print what the console can encode instead of crashing: on Windows, Python
+    writes to Git Bash or a redirected stdout in cp1252, which has no Δ, −, ρ."""
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
 
 
 TRAIN_COLUMN = {  # train score at the same checkpoint as the metric (for the generalisation gap)
@@ -46,7 +55,7 @@ def _blank(v):
 def load(paths, metric=None):
     rows, seen = [], {}
     for path in paths:
-        with open(path) as f:
+        with open(path, newline="", encoding="utf-8") as f:
             part = list(csv.DictReader(f))
         for lab in {r["label"] for r in part}:
             if lab in seen:
@@ -133,6 +142,7 @@ def main():
     p.add_argument("--out", default="results/summary")
     p.add_argument("--metric", default=None, help="CSV column to compare (default: sel_acc if present)")
     args = p.parse_args()
+    console_safe()
 
     acc, train, val, params, labels, ns, info = load(args.csv, args.metric)
     metric, sign, lm = info["metric"], info["sign"], info["lm"]
@@ -288,7 +298,7 @@ def main():
             lines.append(f"| `{c}` | " + " | ".join(cells) + " |")
         lines.append("")
 
-    with open(args.out + ".md", "w") as f:
+    with open(args.out + ".md", "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
     print("\n".join(lines))
 

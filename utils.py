@@ -2,6 +2,7 @@ import argparse
 import json
 import os
 import random
+import sys
 
 import numpy as np
 import torch
@@ -13,7 +14,7 @@ def load_config(path=None, overrides=()):
     dotted keys allowed: dataset.name=imdb)."""
     config = {}
     if path:
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             config = yaml.safe_load(f) or {}
     for item in overrides:
         key, value = item.split("=", 1)
@@ -26,6 +27,7 @@ def load_config(path=None, overrides=()):
 
 
 def cli(description):
+    console_safe()
     p = argparse.ArgumentParser(description=description)
     p.add_argument("--config", help="YAML config file")
     p.add_argument("--set", nargs="*", default=[], metavar="KEY=VALUE", help="config overrides")
@@ -69,5 +71,13 @@ def mixer_lr(config):
 
 def save_json(obj, path):
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    with open(path, "w") as f:
+    with open(path, "w", encoding="utf-8") as f:
         json.dump(obj, f, indent=2)
+
+
+def console_safe():
+    """Print what the console can encode instead of crashing: on Windows, Python
+    writes to Git Bash or a redirected stdout in cp1252, which has no Δ, −, ρ."""
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")

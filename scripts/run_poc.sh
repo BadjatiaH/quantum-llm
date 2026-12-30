@@ -13,6 +13,7 @@
 #   bash scripts/run_poc.sh 8   # LM diagnostics: surrogate swapped into the LM, entanglement use
 # SEEDS="0 1 2" bash scripts/run_poc.sh 2   # fewer seeds for a quicker first pass
 # NS, CFG (and LM_SEEDS, LM_NS, LM_CFG for stages 6-8) can be overridden the same way.
+# SWEEP_ARGS="--keep-stale" bash scripts/run_poc.sh 2   # extra flags for the stage's sweep
 set -euo pipefail
 cd "$(dirname "$0")/.."
 STAGE="${1:-1}"
@@ -22,6 +23,7 @@ NS="${NS:-16 32 64 128 256 1024}"
 LM_CFG="${LM_CFG:-configs/poc_lm.yaml}"
 LM_SEEDS="${LM_SEEDS:-0 1 2 3 4}"
 LM_NS="${LM_NS:-8 32 128 512}"         # training blocks of 128 tokens: 1k .. 65k tokens
+SWEEP_ARGS="${SWEEP_ARGS:-}"
 mkdir -p results
 # `python` (Git Bash on Windows, venvs, conda); `python3` where only that exists (stock
 # Ubuntu / WSL without a venv); PYTHON=/path/to/python to choose another interpreter
@@ -75,7 +77,7 @@ RQ2_GRID="fourier_l2_head:mixer_l2=0.00001,0.0001,0.001,0.01,0.1
 
 # The sweep of each stage, as a function so stage 0 can estimate it with the same arguments.
 sweep2() { "$PY" scripts/low_data_sweep.py --config $CFG --resume --tune $TUNE --tune-model $RESTARTS \
-             --models $BASELINES $QUANTUM --n-train $NS --seeds $SEEDS --out results/main.csv "$@"; }
+             --models $BASELINES $QUANTUM --n-train $NS --seeds $SEEDS --out results/main.csv $SWEEP_ARGS "$@"; }
 sweep3() { "$PY" scripts/low_data_sweep.py --config $CFG --resume --tune $TUNE --tune-model $RESTARTS \
              --set output_dir=runs/poc_mechanism \
              --models quantum_head "quantum_head@n_layers=1" "quantum_head@n_layers=4" \
@@ -84,17 +86,17 @@ sweep3() { "$PY" scripts/low_data_sweep.py --config $CFG --resume --tune $TUNE -
                       "quantum_head@n_qubits=4" "fourier_head@n_qubits=4" "mlp_matched_head@n_qubits=4" \
                       "quantum_head@quantum_init_scale=1.0" \
                       "quantum_head@angle_norm=none" "fourier_head@angle_norm=none" \
-             --n-train 32 128 --seeds $SEEDS --out results/mechanism.csv "$@"; }
+             --n-train 32 128 --seeds $SEEDS --out results/mechanism.csv $SWEEP_ARGS "$@"; }
 # quantum_head@n_layers=4 doubles the circuit's parameters: a Caro-style check of
 # whether the quantum generalisation gap grows with parameter count.
 sweep5() { "$PY" scripts/low_data_sweep.py --config $CFG --resume --tune $TUNE --tune-model $RQ2_GRID $RESTARTS \
              --models $RQ2_MODELS "quantum_head@n_layers=4" --n-train $NS --seeds $SEEDS \
-             --out results/rq2.csv "$@"; }
+             --out results/rq2.csv $SWEEP_ARGS "$@"; }
 sweep6() { "$PY" scripts/low_data_sweep.py --config $LM_CFG --resume --tune $LM_TUNE \
-             --models $LM_BASELINES $LM_QUANTUM --n-train $LM_NS --seeds $LM_SEEDS --out results/lm_main.csv "$@"; }
+             --models $LM_BASELINES $LM_QUANTUM --n-train $LM_NS --seeds $LM_SEEDS --out results/lm_main.csv $SWEEP_ARGS "$@"; }
 sweep7() { "$PY" scripts/low_data_sweep.py --config $LM_CFG --resume --tune $LM_TUNE --tune-model $LM_RQ2_GRID \
              --models $LM_RQ2_MODELS "quantum_adapter_lm@n_layers=4" --n-train $LM_NS --seeds $LM_SEEDS \
-             --out results/lm_rq2.csv "$@"; }
+             --out results/lm_rq2.csv $SWEEP_ARGS "$@"; }
 
 case "$STAGE" in
   0)  "$PY" scripts/low_data_sweep.py --config $CFG --set output_dir=null \

@@ -138,9 +138,10 @@ the trained weights to `output_dir`.
 interrupt and rerun the same stage to continue. A finished run is run again when its recorded
 tuning trials are not the current grid's (the grid changed since, e.g. by the restarts of the
 smallest controls) or its config is not the current one (each row stores a fingerprint, the
-`config` column, of every key but output paths, caching, batch sizes and the device), so a CSV
-never mixes protocols; `--keep-stale` keeps such runs. `summarize.py` warns when the CSVs
-it pools were run with different configs.
+`config` column, of every key but output paths, caching, batch sizes and `torch_device`), so a
+CSV never mixes protocols; `--keep-stale` keeps such runs, e.g.
+`SWEEP_ARGS=--keep-stale bash scripts/run_poc.sh 2`. `summarize.py` warns when the CSVs it
+pools were run with different configs.
 
 | stage | what it does | needs | writes |
 |---|---|---|---|

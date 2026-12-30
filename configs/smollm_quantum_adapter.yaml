@@ -12,7 +12,8 @@ dataset:
 block_size: 128
 n_train: 512                   # training blocks, random per seed; each token runs a circuit
 n_val: 32                      # WikiText validation: checkpoint selection
-max_eval_blocks: 32            # WikiText test: the reported number
+max_eval_blocks: 64            # WikiText test: the reported number (8k tokens)
+max_train_eval_blocks: 32      # train loss for the generalisation gap
 
 adapter_layers: 1              # adapt the last N transformer blocks
 gate_init: 0.0                 # zero-gated: starts identical to the base model
@@ -27,7 +28,7 @@ shots: null
 batch_size: 4
 steps: 300
 eval_every: 50
-lr: 0.0005
+lr: 0.001
 mixer_lr: 0.01
 seed: 0
 prompt: "The history of quantum computing"

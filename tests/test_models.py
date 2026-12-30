@@ -330,6 +330,22 @@ def test_models_compared_at_a_seed_differ_only_in_the_mixer_at_init():
             assert all(torch.equal(x, y) for x, y in zip(a.compress.state_dict().values(), b.compress.state_dict().values()))
 
 
+@pytest.mark.parametrize("single,study", [("sst2_quantum_head.yaml", "poc_sst2.yaml"),
+                                          ("smollm_quantum_adapter.yaml", "poc_lm.yaml")])
+def test_single_run_configs_follow_the_study_protocol(single, study):
+    """The single-run configs say they use the study's protocol; a drifted lr or eval size
+    would make a one-off run disagree with the sweep's numbers."""
+    from utils import load_config
+    root = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "configs")
+    a, b = load_config(os.path.join(root, single)), load_config(os.path.join(root, study))
+    free = {"model", "n_train", "seed", "shots", "output_dir", "cache_dir", "encode_batch_size",
+            "prompt", "max_new_tokens", "dataset"}  # per-run choices, or set by the sweep
+    differ = {k: (a[k], b[k]) for k in set(a) & set(b) - free if a[k] != b[k]}
+    assert not differ, differ
+    da, db = a["dataset"], b["dataset"]
+    assert all(da[k] == db[k] for k in set(da) & set(db)), (da, db)
+
+
 def test_disjoint_val_split():
     """Validation indices come from the train split, class-balanced and disjoint from the
     training subset, so model / LR selection never looks at the reported eval split."""

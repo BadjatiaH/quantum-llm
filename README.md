@@ -124,7 +124,8 @@ same-function-class control has not been run for language-model heads on text. E
 outcome is worth reporting: a win over the surrogate is evidence that the circuit's
 inductive bias helps; a tie puts the published claims in context. The surrogate is
 `fourier_head` for an entangling circuit, and `fourier_sep_head` (single-qubit terms only)
-for a circuit without two-qubit gates, whose outputs have no cross-qubit terms.
+for a circuit whose outputs have no cross-qubit terms: one without two-qubit gates, or QuFeX
+with 1 layer (see [Circuits](#circuits-and-simulators)).
 
 **RQ2. If the quantum head wins at low data, is that just regularisation or having few
 parameters?**
@@ -398,7 +399,8 @@ step 0 the model is exactly the frozen base model).
   size, chosen on validation, with Holm correction over the table.
 - **Same function class.** RQ1 and RQ2 compare a quantum model only with surrogates of its
   own function class: the same number of qubits, Fourier degree per input, angle
-  normalisation, and cross-qubit terms only if the circuit entangles.
+  normalisation, and cross-qubit terms only if the circuit's outputs have them (measured
+  once per circuit shape).
 
 Caveat: 200 validation labels is more labelled data than n = 16 itself, so this is an
 idealised low-data setting. It is the same for every model, so it does not bias the
@@ -506,7 +508,7 @@ Three circuit facts found while building this:
 
 - **QuFeX with 1 layer has no usable entanglement.** The CZ ring sits right before the
   measurement, and CZ commutes with Z, so the outputs are identical with or without it
-  (tested). Use ≥ 2 layers.
+  (tested), and its RQ1 surrogate is `fourier_sep_head`. Use ≥ 2 layers.
 - **QuFeX starts almost dead.** H + RZ puts every qubit on the equator, so with
   `quantum_init_scale: 0.01` all ⟨Z⟩ ≈ 0 at the start (output std ≈ 0.008, against 0.46
   for QB-Net), which makes results sensitive to learning rate and initialisation. Stage 3

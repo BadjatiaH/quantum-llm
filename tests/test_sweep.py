@@ -233,3 +233,16 @@ def test_exponent_notation_is_a_number_everywhere(tmp_path):
     assert (c["lr"], c["mixer_l2"], c["weight_decay"], c["dataset"]["n"], c["name"]) == (0.001, 3e-4, 0.01, 2000.0, "e5")
     assert parse_tune(["lr=1e-3,3e-3"]) == {"lr": [0.001, 0.003]}
     assert parse_spec("fourier_l2_head@mixer_l2=1e-4")[1] == {"mixer_l2": 1e-4}
+
+
+def test_function_class_records_cross_terms_from_the_circuit():
+    """A 1-layer qufex circuit is entangling by its flag but has no cross-qubit terms in its
+    outputs, so its row says cross_terms False and RQ1 pairs it with fourier_sep_head."""
+    from low_data_sweep import function_class
+    base = {"mixer": "quantum", "circuit": "qufex_circuit", "n_qubits": 4, "angle_norm": "layer"}
+    assert function_class({**base, "n_layers": 2}, quantum=True) == (4, 1, "layer", True)
+    assert function_class({**base, "n_layers": 1}, quantum=True) == (4, 1, "layer", False)
+    assert function_class({**base, "n_layers": 2, "entangle": False}, quantum=True)[3] is False
+    sep = {"mixer": "fourier", "fourier_mode": "separable", "n_qubits": 4, "n_layers": 2}
+    assert function_class(sep, quantum=False) == (4, 1, "layer", False)
+    assert function_class({"mixer": None}, quantum=False) == ("", "", "", "")

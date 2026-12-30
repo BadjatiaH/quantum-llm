@@ -377,13 +377,13 @@ def main():
                 "column): this favours the classical side")
 
     # the exact surrogates: all Fourier terms (an entangling circuit's class), or single-qubit
-    # terms only (a product circuit's); matching the function class picks the right one
+    # terms only (a circuit without cross-qubit terms); matching the function class picks one
     surrogates = [l for l in classical if family(l) in ("fourier_head", "fourier_sep_head")]
     reg_family = [l for l in classical if family(l) in
                   ("fourier_l2_head", "fourier_spectral_head", "fourier_lowrank_head", "fourier_cp_head")]
     matched = ("Opponents are matched to each quantum model's function class (same number of qubits, "
-               "Fourier degree per input and angle_norm, and cross-qubit terms only if the circuit "
-               "entangles); – means no such opponent is in these CSVs.")
+               "Fourier degree per input and angle_norm, and cross-qubit terms only if the circuit's "
+               "outputs have them); – means no such opponent is in these CSVs.")
     lines += family_table(
         "Headline: quantum − best classical",
         f"Best classical model in brackets, {sel_note}. p_holm = Holm-corrected over this table.",
@@ -391,8 +391,8 @@ def main():
     lines += family_table(
         "RQ1: quantum − exact Fourier surrogate (same function class)",
         "`fourier_head` / `fourier_adapter_lm` can represent every function an entangling circuit can, with free "
-        "coefficients; `fourier_sep_head` / `fourier_sep_adapter_lm` every function a product circuit "
-        "(`entangle: false`) can. Δ > 0: the circuit's constraints help (inductive bias). Δ ≈ 0: no evidence the "
+        "coefficients; `fourier_sep_head` / `fourier_sep_adapter_lm` every function a circuit without "
+        "cross-qubit terms can (`entangle: false`, or qufex with 1 layer). Δ > 0: the circuit's constraints help (inductive bias). Δ ≈ 0: no evidence the "
         f"circuit adds anything a classical model with the same function class lacks. {matched}",
         best_of(surrogates, match=True))
     lines += family_table(

@@ -122,6 +122,48 @@ def param_counts(config):
 _PARAM_COUNTS = {}
 
 
+def has_cross_terms(config):
+    """Whether the circuit's outputs contain products of different inputs' terms (are not
+    sums of one-input functions): such functions need the full Fourier basis
+    (fourier_head); the others are in fourier_sep_head's class. False for a product circuit
+    (entangle: false), and for qufex with 1 layer, whose only CZ ring commutes with the <Z>
+    readout. Measured once per circuit shape, like param_counts: mixed second derivatives
+    of a random combination of the outputs at random points. Above 16 qubits that is
+    costly, so ``entangle`` decides."""
+    key = (config.get("circuit", "qufex_circuit"), config.get("n_qubits", 8), config.get("n_layers", 1),
+           bool(config.get("entangle", True)))
+    if key not in _CROSS_TERMS:
+        _CROSS_TERMS[key] = _measure_cross_terms(*key)
+    return _CROSS_TERMS[key]
+
+
+_CROSS_TERMS = {}
+
+
+def _measure_cross_terms(name, n_qubits, n_layers, entangle):
+    import math
+    import torch
+    if not entangle or n_qubits < 2:
+        return False
+    if n_qubits > 16:
+        return True
+    qnode, shapes = get_circuit({"circuit": name, "n_qubits": n_qubits, "n_layers": n_layers,
+                                 "entangle": entangle, "device": "torch"})
+    g = torch.Generator().manual_seed(0)
+    off_diagonal = ~torch.eye(n_qubits, dtype=torch.bool)
+    with torch.enable_grad():
+        for _ in range(4):
+            w = {k: torch.rand(s, generator=g, dtype=torch.float64) * 2 * math.pi for k, s in sorted(shapes.items())}
+            r = torch.randn(n_qubits, generator=g, dtype=torch.float64)
+            x = (torch.rand(n_qubits, generator=g, dtype=torch.float64) * 2 - 1) * math.pi
+
+            def combined(x):
+                return (torch.stack(list(qnode(x[None], **w)), -1)[0] * r).sum()
+            if torch.autograd.functional.hessian(combined, x)[off_diagonal].abs().max() > 1e-9:
+                return True
+    return False
+
+
 def _count_params(name, n_qubits, n_layers, entangle):
     import math
     import torch

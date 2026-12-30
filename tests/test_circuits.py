@@ -38,6 +38,19 @@ def test_qufex_one_layer_entanglers_do_not_affect_z_readout():
     assert torch.allclose(circuit_outputs(cfg, X, w), circuit_outputs({**cfg, "entangle": False}, X, w), atol=1e-6)
 
 
+@pytest.mark.parametrize("name,layers,entangle,expected", [
+    ("qufex_circuit", 1, True, False),   # its only CZ ring commutes with the readout
+    ("qufex_circuit", 2, True, True),
+    ("qufex_circuit", 2, False, False),
+    ("qbnet_circuit", 1, True, True),
+    ("reupload_circuit", 2, False, False),
+])
+def test_cross_terms_are_measured_from_the_outputs(name, layers, entangle, expected):
+    """has_cross_terms decides whether RQ1 pairs a circuit with fourier_head or fourier_sep_head."""
+    from circuits import has_cross_terms
+    assert has_cross_terms({"circuit": name, "n_qubits": 4, "n_layers": layers, "entangle": entangle}) is expected
+
+
 def test_two_layer_qufex_starts_unentangled():
     """Each layer ends with a CZ ring and CZ·CZ = I: with zero rotations between them the two
     rings cancel, so the circuit's states are product states (the README's third circuit fact);

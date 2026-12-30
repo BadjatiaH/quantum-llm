@@ -39,7 +39,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from circuits import max_frequency  # noqa: E402
+from circuits import has_cross_terms, max_frequency  # noqa: E402
 from models import LM_REGISTRY, MODEL_REGISTRY, SKLEARN_MODELS  # noqa: E402
 from train_classifier import run as run_classifier  # noqa: E402
 from utils import console_safe, load_config, parse_yaml, report_device, run_stem, unknown_keys  # noqa: E402
@@ -142,14 +142,15 @@ def function_class(cfg, quantum):
     where it does not apply. summarize.py matches every quantum model with Fourier surrogates
     of the same class: the same basis, on the same inputs (angle_norm decides which angles
     can occur). cross_terms: whether the functions have products of different qubits' terms,
-    as an entangling circuit's and fourier_mode tensor / lowrank / cp have; a product circuit
-    (entangle: false) and fourier_mode separable have single-qubit terms only."""
+    as an entangling circuit's (circuits.has_cross_terms) and fourier_mode tensor / lowrank /
+    cp have; a product circuit (entangle: false), qufex with 1 layer and fourier_mode
+    separable have single-qubit terms only."""
     compressed = cfg.get("mixer") is not None and cfg.get("adapter_type") != "bottleneck"
     if not compressed:
         return "", "", "", ""
     degree, cross = "", ""
     if quantum:
-        degree, cross = max_frequency(cfg), bool(cfg.get("entangle", True))
+        degree, cross = max_frequency(cfg), has_cross_terms(cfg)
     elif cfg.get("mixer") == "fourier":
         degree = cfg.get("fourier_degree") or max_frequency(cfg)
         cross = cfg.get("fourier_mode", "tensor") != "separable"

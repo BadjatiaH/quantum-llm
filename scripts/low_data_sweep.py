@@ -14,11 +14,16 @@ its label in the CSV is the full spec.
 
 Fair tuning (``--tune lr=3e-4,1e-3,3e-3 mixer_lr=1e-3,1e-2``): every model gets
 the same grid, and for each (model, n_train, seed) the combination with the best
-*validation* accuracy is kept (needs ``n_val`` in the config). The eval split is
-never used for selection. All trials go to ``<out>.trials.csv`` so you can check
-how sensitive each model is to its learning rate. Only the chosen trial's weights
-are kept (``--keep-trial-weights`` keeps them all). Models without mixer weights
+*validation* accuracy is kept (lower validation loss breaks ties; LM adapters: the
+lowest validation loss; needs ``n_val`` in the config). The eval split is never
+used for selection. All trials go to ``<out>.trials.csv`` so you can check how
+sensitive each model is to its learning rate. Only the chosen trial's weights are
+kept (``--keep-trial-weights`` keeps them all). Models without mixer weights
 (linear_head, compress_only_head) skip the mixer_lr axis.
+
+``--resume`` skips the (model, n_train, seed) runs already in the CSV, except those
+whose recorded trials are not this grid's or whose config fingerprint is not this
+config's (``--keep-stale`` keeps those too).
 """
 import argparse
 import copy

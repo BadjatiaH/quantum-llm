@@ -35,7 +35,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from circuits import max_frequency  # noqa: E402
-from models import LM_REGISTRY, SKLEARN_MODELS  # noqa: E402
+from models import LM_REGISTRY, MODEL_REGISTRY, SKLEARN_MODELS  # noqa: E402
 from train_classifier import run as run_classifier  # noqa: E402
 from utils import console_safe, load_config, parse_yaml, report_device  # noqa: E402
 
@@ -188,11 +188,13 @@ TRIAL_FIELDS = ["label", "n_train", "seed", "hp", "val_acc", "sel_acc", "final_a
 
 
 def grid_for(spec, grid, model_grid):
-    """The tuning grid of one model spec: the common grid plus its model's --tune-model axes,
-    minus any key the spec sets itself (``fourier_cp_head@fourier_rank=match`` keeps the
-    matched rank even when fourier_cp_head's rank is tuned)."""
+    """The tuning grid of one model spec: the common grid, plus the --tune-model axes given for
+    its model name, plus those given for this exact spec, minus any key the spec sets itself
+    (``fourier_cp_head@fourier_rank=match`` keeps the matched rank even when fourier_cp_head's
+    rank is tuned)."""
     name, overrides = parse_spec(spec)
-    return {k: v for k, v in {**grid, **model_grid.get(name, {})}.items() if k not in overrides}
+    g = {**grid, **model_grid.get(name, {}), **(model_grid.get(spec, {}) if spec != name else {})}
+    return {k: v for k, v in g.items() if k not in overrides}
 
 
 def n_trials(grid, has_mixer):
@@ -206,7 +208,6 @@ def n_trials(grid, has_mixer):
 
 def has_mixer(name):
     """Whether a registry model has mixer weights (the mixer_lr axis then matters)."""
-    from models import MODEL_REGISTRY
     if name in SKLEARN_MODELS:
         return False
     return MODEL_REGISTRY[name].defaults.get("mixer") not in (None, "identity")
@@ -306,7 +307,9 @@ def main():
     p.add_argument("--tune", nargs="*", default=[], metavar="KEY=V1,V2",
                    help="hyperparameter grid, selected per run on the validation split")
     p.add_argument("--tune-model", nargs="*", default=[], metavar="MODEL:KEY=V1,V2",
-                   help="extra grid axes for one model name only, e.g. fourier_l2_head:mixer_l2=1e-4,1e-2")
+                   help="extra grid axes for one model name (all its variants), e.g. "
+                        "fourier_l2_head:mixer_l2=1e-4,1e-2, or for one exact variant, e.g. "
+                        "fourier_cp_head@fourier_rank=match:restart=0,1,2")
     p.add_argument("--keep-trial-weights", action="store_true",
                    help="keep every tuning trial's weights (default: only the chosen trial's, under the "
                         "run's own name; trial JSONs are always kept)")
@@ -329,6 +332,8 @@ def main():
     model_grid = {}
     for item in args.tune_model:
         m, _, kv = item.partition(":")
+        if parse_spec(m)[0] not in MODEL_REGISTRY:  # a typo would silently tune nothing
+            raise SystemExit(f"--tune-model {item}: unknown model '{parse_spec(m)[0]}'")
         model_grid.setdefault(m, {}).update(parse_tune([kv]))
     if (grid or model_grid) and not base.get("n_val"):
         raise SystemExit("--tune needs a validation split: set n_val in the config")

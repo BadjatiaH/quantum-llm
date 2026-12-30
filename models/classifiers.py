@@ -13,7 +13,7 @@ so training can precompute embeddings once and train the head quickly.
 import torch
 from torch import nn
 
-from models.backbone import freeze, hidden_size, load_backbone, pool
+from models.backbone import freeze, hidden_size, load_backbone, pool, seed_trained_part
 from models.quantum_layers import Compressor, build_mixer, mixer_penalty
 from models.state import TrainedStateMixin
 
@@ -30,6 +30,7 @@ class _FrozenEncoderClassifier(TrainedStateMixin, nn.Module):
         freeze(self.backbone, self.unfreeze_last_n)
         self.pooling = config.get("pooling", "mean")
         self.d_model = hidden_size(self.backbone)
+        seed_trained_part(config)  # `restart`: another initialisation of the head only
 
     @property
     def backbone_frozen(self):

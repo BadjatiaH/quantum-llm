@@ -53,6 +53,17 @@ def hidden_size(model):
     raise ValueError("Could not infer hidden size from backbone config")
 
 
+def seed_trained_part(config):
+    """Call after building the frozen backbone, before the trained layers. ``restart: k``
+    (k > 0) initialises the trained part (head or adapters) from another random stream at
+    the same seed, so tuning over ``restart`` gives a model several initialisations while
+    its data, batch order and frozen backbone (even a randomly initialised stand-in, whose
+    cached embeddings stay valid) are unchanged. ``restart: 0`` changes nothing."""
+    restart = int(config.get("restart", 0) or 0)
+    if restart:
+        torch.manual_seed(int(config.get("seed", 0)) * 1_000_003 + restart)
+
+
 def freeze(model, unfreeze_last_n=0):
     for p in model.parameters():
         p.requires_grad = False

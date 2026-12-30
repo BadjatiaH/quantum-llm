@@ -301,13 +301,14 @@ def test_every_model_sees_the_same_batch_order():
         return loader
     train_classifier.DataLoader = spy
     try:
-        for name in ("linear_head", "quantum_head", "fourier_head"):
+        for name, extra in (("linear_head", []), ("quantum_head", []), ("fourier_head", []),
+                            ("restarted", ["model=quantum_head", "restart=2"])):
             cfg = load_config(os.path.join(root, "configs/smoke_test.yaml"),
-                              ["epochs=1", "verbose=false", f"model={name}"])
+                              ["epochs=1", "verbose=false", f"model={name}"] + extra)
             train_classifier.run(cfg)
     finally:
         train_classifier.DataLoader = real
-    assert seen["linear_head"] == seen["quantum_head"] == seen["fourier_head"]
+    assert seen["linear_head"] == seen["quantum_head"] == seen["fourier_head"] == seen["restarted"]
 
 
 def test_models_compared_at_a_seed_differ_only_in_the_mixer_at_init():
@@ -373,6 +374,24 @@ def test_tokenizer_pads_on_the_right_for_last_token_pooling(tmp_path):
     assert enc["input_ids"].tolist() == [[2, 3, 0, 0], [3, 0, 0, 0]]
     hidden = enc["input_ids"].unsqueeze(-1).float()  # "hidden state" = token id, to read the pick
     assert pool(hidden, enc["attention_mask"], "last").squeeze(-1).tolist() == [3.0, 3.0]
+
+
+def test_restart_reinitialises_only_the_trained_part():
+    from utils import set_seed
+
+    def build(name, backbone, **kw):
+        set_seed(3)
+        return get_model({"model": name, "random_backbone": backbone, "n_qubits": 4, "seed": 3, **kw})
+
+    def same(a, b):
+        return all(torch.equal(x, y) for x, y in zip(a.values(), b.values()))
+    plain, r0, r1 = (build("mlp_matched_head", ENC, **kw) for kw in ({}, {"restart": 0}, {"restart": 1}))
+    assert same(plain.trained_state(), r0.trained_state())          # restart 0 is the plain seed
+    assert same(plain.backbone.state_dict(), r1.backbone.state_dict())  # the frozen (random) backbone stays
+    assert not same(plain.trained_state(), r1.trained_state())      # the head starts elsewhere
+    lm0, lm1 = (build("mlp_adapter_lm", DEC, adapter_layers=1, **kw) for kw in ({}, {"restart": 1}))
+    assert same(lm0.lm.state_dict(), lm1.lm.state_dict())
+    assert not same(lm0.adapters.state_dict(), lm1.adapters.state_dict())
 
 
 def test_disjoint_val_split():
@@ -872,6 +891,22 @@ def test_a_value_the_spec_sets_is_not_tuned_over():
     assert grid_for("fourier_cp_head@fourier_rank=match", grid, per_model) == grid
     assert grid_for("fourier_cp_head", grid, per_model) == {**grid, "fourier_rank": ["match", 4]}
     assert grid_for("quantum_head@lr=0.01", grid, per_model) == {"mixer_lr": [0.01]}
+    # an entry for one exact variant applies to that variant only
+    per_model["fourier_cp_head@fourier_rank=match"] = {"restart": [0, 1, 2]}
+    assert grid_for("fourier_cp_head@fourier_rank=match", grid, per_model) == {**grid, "restart": [0, 1, 2]}
+    assert "restart" not in grid_for("fourier_cp_head", grid, per_model)
+
+
+def test_tune_model_refuses_an_unknown_model(tmp_path):
+    import subprocess
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    timing = tmp_path / "timing.csv"
+    timing.write_text("label,train_seconds\nquantum_head,1\n")
+    r = subprocess.run([sys.executable, "scripts/low_data_sweep.py", "--config", "configs/smoke_test.yaml",
+                        "--set", "n_val=8", "--tune", "lr=0.001", "--tune-model", "fourier_cpp_head:restart=0,1",
+                        "--models", "quantum_head", "--out", str(tmp_path / "s.csv"), "--estimate", str(timing)],
+                       cwd=root, capture_output=True, text=True)
+    assert r.returncode != 0 and "unknown model 'fourier_cpp_head'" in r.stderr
 
 
 def test_sweep_estimate_counts_trials_and_skips_finished_rows(tmp_path):

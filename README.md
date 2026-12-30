@@ -186,7 +186,7 @@ The scripts behind the stages can be used directly:
 
 | script | does |
 |---|---|
-| `scripts/low_data_sweep.py` | every model × `--n-train` × `--seeds` → one CSV row each; `--tune` / `--tune-model` grids chosen on validation; model variants as `name@key=value,…` (a key a variant sets is never tuned over); `--estimate timing.csv` prints the sweep's time without running it |
+| `scripts/low_data_sweep.py` | every model × `--n-train` × `--seeds` → one CSV row each; `--tune` / `--tune-model` grids chosen on validation (`--tune-model name:key=a,b` for every variant of a model, `name@key=v:key=a,b` for one variant); model variants as `name@key=value,…` (a key a variant sets is never tuned over); `--estimate timing.csv` prints the sweep's time without running it |
 | `scripts/summarize.py` | CSV(s) → markdown report + plots (pass several CSVs to pool them) |
 | `scripts/diagnose.py run` | analyses saved quantum runs (classification or LM, auto-detected; other runs are skipped) |
 | `scripts/diagnose.py scan` | gradient variance vs qubits and layers (barren plateaus), no training; averaged over the effective parameters only |
@@ -202,6 +202,14 @@ The scripts behind the stages can be used directly:
 - **Same tuning.** `--tune` runs the same grid for every model and keeps, per model,
   size and seed, the setting with the best *validation* score. Regularisation strengths
   and ranks for the RQ2 models are tuned the same way (`--tune-model`).
+- **Controls that can train.** The smallest classical controls, the 1-unit
+  `mlp_matched_head` and the rank-1 `fourier_cp_head@fourier_rank=match`, fail to train
+  from some initialisations (a dead hidden unit; a product of 8 factors that collapses to a
+  constant): 3 and 2 of 16 in an offline check, against 0 of 16 for `quantum_head`. A
+  control stuck at chance would hand the quantum head wins that say nothing about
+  generalisation, so in the classification stages these two get three initialisations
+  (`restart=0,1,2`), picked on validation like any hyperparameter. This favours the
+  controls; the LM arm's controls trained from every initialisation and get none.
 - **Selection never sees the test split.** Classification: 200 validation sentences
   from SST-2 *train*, disjoint from the training subset; SST-2 *validation* (872,
   fixed across seeds) is the test set. LM: WikiText validation selects, WikiText test
@@ -378,6 +386,7 @@ protocol; `smoke_*.yaml` run offline.
 | `angle_norm` | `layer` (default): LayerNorm over the pre-angles (n − 2 free directions); `none`: all n (see [How the model works](#how-the-model-works)) |
 | `device`, `shots`, `diff_method` | simulator / hardware |
 | `quantum_init_scale` | std of the initial circuit weights |
+| `restart` | `0` (default); `k > 0` initialises the trained part (head or adapters) from another random stream at the same seed, keeping the data, batch order and frozen backbone; tune over it (`restart=0,1,2`) to give a model several initialisations, chosen on validation |
 | `steps`, `eval_every`, `batch_size` | training budget (classification single runs also accept `epochs`) |
 | `lr`, `mixer_lr`, `weight_decay` | learning rates (non-mixer / mixer) and AdamW decay of non-mixer weights |
 | `mixer_l2`, `fourier_spectral`, `fourier_rank`, `mixer_hidden` | regularisation and size of classical mixers |

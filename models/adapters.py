@@ -11,7 +11,7 @@ model at step 0 and training only has to learn a useful perturbation.
 import torch
 from torch import nn
 
-from models.backbone import freeze, hidden_size, load_backbone, transformer_blocks
+from models.backbone import freeze, hidden_size, load_backbone, seed_trained_part, transformer_blocks
 from models.quantum_layers import BottleneckAdapter, QuantumBottleneck, mixer_penalty
 from models.state import TrainedStateMixin
 
@@ -29,6 +29,7 @@ class AdapterLM(TrainedStateMixin, nn.Module):
         self.lm = load_backbone(config, causal=True)
         freeze(self.lm, config.get("unfreeze_last_n", 0))
         d_model = hidden_size(self.lm)
+        seed_trained_part(config)  # `restart`: another initialisation of the adapters only
 
         blocks = transformer_blocks(self.lm)
         n_adapt = config.get("adapter_layers", 1)

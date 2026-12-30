@@ -49,6 +49,12 @@ BASELINES="logreg_sk svc_rbf_sk linear_head mlp_head mlp_matched_head fourier_he
 QUANTUM="quantum_noent_head quantum_head"
 # Same grid for every model, selected per run on the validation split.
 TUNE="lr=0.0003,0.001,0.003 mixer_lr=0.001,0.01"
+# The smallest classical controls (1-unit MLP, rank-1 CP model) fail to train from some
+# initialisations (a dead hidden unit, a collapsed product: 3 and 2 of 16 in an offline check,
+# against 0 of 16 for quantum_head), so they get three initialisations, picked on validation
+# like any hyperparameter. That favours the controls; to give every model restarts, add
+# restart=0,1,2 to TUNE (three times the cost).
+RESTARTS="mlp_matched_head:restart=0,1,2 fourier_cp_head@fourier_rank=match:restart=0,1,2"
 # RQ2: regularisation strengths / ranks, also selected on validation.
 # fourier_cp_head tunes its rank; @fourier_rank=match keeps exactly the circuit's parameter
 # budget (the Caro-style few-parameters control), since a spec's own value is never tuned over.
@@ -68,9 +74,9 @@ RQ2_GRID="fourier_l2_head:mixer_l2=0.00001,0.0001,0.001,0.01,0.1
           fourier_cp_head:fourier_rank=match,2,4,8"
 
 # The sweep of each stage, as a function so stage 0 can estimate it with the same arguments.
-sweep2() { "$PY" scripts/low_data_sweep.py --config $CFG --resume --tune $TUNE \
+sweep2() { "$PY" scripts/low_data_sweep.py --config $CFG --resume --tune $TUNE --tune-model $RESTARTS \
              --models $BASELINES $QUANTUM --n-train $NS --seeds $SEEDS --out results/main.csv "$@"; }
-sweep3() { "$PY" scripts/low_data_sweep.py --config $CFG --resume --tune $TUNE \
+sweep3() { "$PY" scripts/low_data_sweep.py --config $CFG --resume --tune $TUNE --tune-model $RESTARTS \
              --set output_dir=runs/poc_mechanism \
              --models quantum_head "quantum_head@n_layers=1" "quantum_head@n_layers=4" \
                       "quantum_head@circuit=qbnet_circuit" "quantum_head@circuit=qbnet_circuit,entangle=false" \
@@ -81,7 +87,7 @@ sweep3() { "$PY" scripts/low_data_sweep.py --config $CFG --resume --tune $TUNE \
              --n-train 32 128 --seeds $SEEDS --out results/mechanism.csv "$@"; }
 # quantum_head@n_layers=4 doubles the circuit's parameters: a Caro-style check of
 # whether the quantum generalisation gap grows with parameter count.
-sweep5() { "$PY" scripts/low_data_sweep.py --config $CFG --resume --tune $TUNE --tune-model $RQ2_GRID \
+sweep5() { "$PY" scripts/low_data_sweep.py --config $CFG --resume --tune $TUNE --tune-model $RQ2_GRID $RESTARTS \
              --models $RQ2_MODELS "quantum_head@n_layers=4" --n-train $NS --seeds $SEEDS \
              --out results/rq2.csv "$@"; }
 sweep6() { "$PY" scripts/low_data_sweep.py --config $LM_CFG --resume --tune $LM_TUNE \

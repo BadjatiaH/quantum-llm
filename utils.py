@@ -146,8 +146,10 @@ def save_json(obj, path):
 
 def run_stem(config):
     """File name, without extension, of a run's saved result and weights:
-    ``<run_name>_n<n_train>_s<seed>`` (run_name defaults to the model name)."""
-    return f"{config.get('run_name') or config['model']}_n{config.get('n_train')}_s{config.get('seed', 0)}"
+    ``<run_name>_n<n_train>_s<seed>`` (run_name defaults to the model name; n_train null,
+    i.e. all the training data, reads ``all``)."""
+    n = config.get("n_train")
+    return f"{config.get('run_name') or config['model']}_n{'all' if n is None else n}_s{config.get('seed', 0)}"
 
 
 def save_run(result, config, weights=None):

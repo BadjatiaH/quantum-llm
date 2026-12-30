@@ -38,6 +38,21 @@ def test_qufex_one_layer_entanglers_do_not_affect_z_readout():
     assert torch.allclose(circuit_outputs(cfg, X, w), circuit_outputs({**cfg, "entangle": False}, X, w), atol=1e-6)
 
 
+def test_two_layer_qufex_starts_unentangled():
+    """Each layer ends with a CZ ring and CZ·CZ = I: with zero rotations between them the two
+    rings cancel, so the circuit's states are product states (the README's third circuit fact);
+    random weights entangle them."""
+    from diagnose import meyer_wallach
+    torch.manual_seed(0)
+    cfg = {"circuit": "qufex_circuit", "n_qubits": 4, "n_layers": 2, "device": "torch"}
+    qnode, shapes = get_circuit(cfg, measure="state")
+    x = (torch.rand(20, 4, dtype=torch.float64) * 2 - 1) * torch.pi
+    zero = {k: torch.zeros(s, dtype=torch.float64) for k, s in shapes.items()}
+    rand = {k: torch.rand(s, dtype=torch.float64) * 6.28 for k, s in shapes.items()}
+    assert meyer_wallach(qnode(x, **zero), 4).max() < 1e-12
+    assert meyer_wallach(qnode(x, **rand), 4).mean() > 0.3
+
+
 def test_two_qubit_qufex_still_entangles():
     torch.manual_seed(0)
     _, shapes = get_circuit({"circuit": "qufex_circuit", "n_qubits": 2, "n_layers": 2, "device": "torch"})

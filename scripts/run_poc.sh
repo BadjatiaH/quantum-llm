@@ -78,13 +78,16 @@ RQ2_GRID="fourier_l2_head:mixer_l2=0.00001,0.0001,0.001,0.01,0.1
 # The sweep of each stage, as a function so stage 0 can estimate it with the same arguments.
 sweep2() { "$PY" scripts/low_data_sweep.py --config $CFG --resume --tune $TUNE --tune-model $RESTARTS \
              --models $BASELINES $QUANTUM --n-train $NS --seeds $SEEDS --out results/main.csv $SWEEP_ARGS "$@"; }
+# At the default quantum_init_scale (0.01) the 2-layer circuit starts unentangled (its two
+# CZ rings cancel while the rotations between them are ~0), so the @quantum_init_scale=1.0
+# pair, which starts entangled, compares entanglement without that confound.
 sweep3() { "$PY" scripts/low_data_sweep.py --config $CFG --resume --tune $TUNE --tune-model $RESTARTS \
              --set output_dir=runs/poc_mechanism \
              --models quantum_head "quantum_head@n_layers=1" "quantum_head@n_layers=4" \
                       "quantum_head@circuit=qbnet_circuit" "quantum_head@circuit=qbnet_circuit,entangle=false" \
                       "quantum_head@circuit=reupload_circuit" "quantum_head@circuit=reupload_circuit,entangle=false" \
                       "quantum_head@n_qubits=4" "fourier_head@n_qubits=4" "mlp_matched_head@n_qubits=4" \
-                      "quantum_head@quantum_init_scale=1.0" \
+                      "quantum_head@quantum_init_scale=1.0" "quantum_noent_head@quantum_init_scale=1.0" \
                       "quantum_head@angle_norm=none" "fourier_head@angle_norm=none" \
              --n-train 32 128 --seeds $SEEDS --out results/mechanism.csv $SWEEP_ARGS "$@"; }
 # quantum_head@n_layers=4 doubles the circuit's parameters: a Caro-style check of

@@ -226,11 +226,12 @@ bash scripts/run_poc.sh 0
 ```
 
 **Budget.** Stage 0 times one untuned run of every classification model at n = 1,024 and of
-three generative models at 512 blocks (the other generative models are estimated from similar
-ones), then prints, per stage, the number of runs, the tuning trials and the expected time. Run nothing else on the machine
-while it times the models, and give it the same `NS` / `SEEDS` / `LM_*` values you plan to
-use. A generative run costs about 100 times a classification run, which is why the
-generative stages use fewer seeds and a smaller tuning grid.
+three generative models at 512 blocks (the other generative models are estimated from
+similar ones), then prints, per stage, the number of runs, the tuning trials and the
+expected time. Run nothing else on the machine while it times the models, and give it the
+same `NS` / `SEEDS` / `LM_*` values you plan to use. A generative run costs about 100 times
+a classification run, which is why the generative stages use fewer seeds and a smaller
+tuning grid.
 
 **Smaller runs.** Environment variables trim or redirect a stage: `SEEDS`, `NS`
 (classification sizes), `LM_SEEDS`, `LM_NS`, `CFG` / `LM_CFG` (another config, e.g. another
@@ -247,13 +248,13 @@ LM_SEEDS="0 1" LM_NS="8 128" bash scripts/run_poc.sh 6
 
 **Interrupting and resuming.** The sweeps of stages 2, 3, 5, 6 and 7 resume: stop one at any
 time and run the same stage again to continue where it stopped (stages 0 and 1 are short and
-start over). A finished run is redone, rather than reused,
-when it was produced under a different protocol: when its recorded tuning trials are not
-the current grid's, or when its config differs (each CSV row stores a fingerprint of the
-config's protocol keys: all but output paths, caching, evaluation and embedding batch
-sizes, printing, `torch_device` and the generative sample's prompt). A CSV therefore never
-mixes protocols. `SWEEP_ARGS=--keep-stale` keeps such runs instead, and
-`summarize.py` warns when the CSVs it combines were run with different configs.
+start over). A finished run is redone, rather than reused, when it was produced under a
+different protocol: when its recorded tuning trials are not the current grid's, or when its
+config differs (each CSV row stores a fingerprint of the config's protocol keys: all but
+output paths, caching, evaluation and embedding batch sizes, printing, `torch_device` and
+the generative sample's prompt). A CSV therefore never mixes protocols.
+`SWEEP_ARGS=--keep-stale` keeps such runs instead, and `summarize.py` warns when the CSVs it
+combines were run with different configs.
 
 **Windows.** Run the stages from Git Bash or WSL. The script uses `python` (or `python3`
 where there is no `python`). Reports are written as UTF-8, and consoles that cannot show Δ
@@ -313,7 +314,7 @@ How to interpret the combinations:
 | quantum > `fourier_head`, ≈ best RQ2 surrogate | the advantage is regularisation or few parameters, reproducible classically |
 | quantum > best RQ2 surrogate too | an inductive bias none of the classical constraints explain: check entanglement next |
 | quantum > `quantum_noent_head` | entanglement contributes; confirm with `interaction_share` |
-| quantum ≈ `quantum_noent_head` | a circuit without entanglement does as well: no evidence entanglement matters |
+| quantum ≈ `quantum_noent_head` | a circuit without entanglement does as well: no evidence entanglement matters (check `meyer_wallach_trained`: a circuit that stayed nearly unentangled could not show it) |
 | the gap shrinks as n grows | consistent with a low-data regularisation story |
 | gap correlates with parameter count, quantum gap tracks the Caro scale | parameter count explains generalisation |
 
@@ -322,7 +323,7 @@ How to interpret the combinations:
 | field | meaning |
 |---|---|
 | `interaction_share` | share of the circuit's output variance that single-qubit functions cannot explain: are cross-qubit correlations *used*? |
-| `meyer_wallach_trained` / `_random_weights` | entanglement of the trained circuit's states (0 = none) against the same circuit with random weights. High entanglement with ~0 interaction share means the measurement cannot see it |
+| `meyer_wallach_trained` / `_random_weights` | entanglement of the trained circuit's final states (0 = none) against the same circuit with random weights. High entanglement with ~0 interaction share means the measurement cannot see it. Gates that commute with the readout (QuFeX's last CZ ring) change this number without changing any output, so `interaction_share` is the measure of entanglement that is *used* |
 | `angle_saturation_frac`, `output_std_per_qubit`, `qubit_contribution_share` | dead or saturated qubits waste capacity |
 | `fourier_surrogate.oracle` | a least-squares fit in the circuit's exact Fourier basis, from random queries to the trained circuit, put in its place: is the trained model classically reproducible at all? |
 | `fourier_surrogate.data` | the same fit from the training examples only: is it reproducible from the data you had? |
@@ -501,7 +502,7 @@ python train_classifier.py --config configs/sst2_quantum_head.yaml --set device=
 Train in simulation and evaluate on hardware: the generative adapter needs one circuit per
 token, so on hardware it is evaluation-only in practice.
 
-Two circuit facts found while building this:
+Three circuit facts found while building this:
 
 - **QuFeX with 1 layer has no usable entanglement.** The CZ ring sits right before the
   measurement, and CZ commutes with Z, so the outputs are identical with or without it
@@ -510,6 +511,13 @@ Two circuit facts found while building this:
   `quantum_init_scale: 0.01` all ⟨Z⟩ ≈ 0 at the start (output std ≈ 0.008, against 0.46
   for QB-Net), which makes results sensitive to learning rate and initialisation. Stage 3
   includes `quantum_head@quantum_init_scale=1.0` to measure this.
+- **QuFeX starts unentangled.** Each layer ends with a CZ ring, and CZ·CZ = I, so while the
+  rotations between the two rings are near zero the rings cancel: at
+  `quantum_init_scale: 0.01` the circuit's states have Meyer–Wallach entanglement ≈ 0 (0.04
+  at 0.1, 0.64 at 1.0). Training builds entanglement up (to about 0.3 after the study's 500
+  steps, on the synthetic task), and stage 4 reports where the real runs end up
+  (`meyer_wallach_trained`). To compare entanglement from an entangled start, stage 3 also
+  runs `quantum_head@quantum_init_scale=1.0` against `quantum_noent_head@quantum_init_scale=1.0`.
 
 **Constrained angles.** The compressor ends with a LayerNorm over the 8 pre-angles
 (`angle_norm: layer`, the default). It keeps them in tanh's working range, but fixes their
